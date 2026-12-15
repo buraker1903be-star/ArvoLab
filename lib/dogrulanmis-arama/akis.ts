@@ -23,6 +23,12 @@
     iptal       — kullanıcı iptal etti / bağlantı koptu / yeni arama başladı
   Sayfa 1'de iki dizine de ulaşılamazsa `hata: saglayici` (geçici servis
   hatası, "sonuç yok" DEĞİL — C09/C10).
+
+  KONTROLLÜ DEVAM (Faz 1D §4): `bitti.sonrakiSayfa` doluysa kullanıcı
+  "daha fazla doğrulanmış kaynak" isteyebilir. Devam isteği yeni bir
+  aramadır (aynı saatlik hak, aynı süre ve eser bütçesi), yalnızca
+  sayfalar `baslangicSayfasi`ndan başlar ve daha önce görülen yayınlar
+  (`gorulen`) yeniden işlenmez. Toplam sayfa üst sınırı TOPLAM_SAYFA.
 */
 
 import type { AramaFiltresi, AramaKaydi, AramaSaglayici } from "../literatur-arama";
@@ -30,8 +36,13 @@ import type { SureButcesi } from "../pdf-dogrulama/butce";
 import type { LisansBildirimi, LisansSinifi } from "../pdf-dogrulama/lisans";
 import { bildirimTamMi } from "../pdf-dogrulama/lisans";
 import type { DogrulamaSonucu } from "../pdf-dogrulama/motor";
-import { crossrefLisanslariniUygula, havuzaEkle, lisansSorusuGerekenler, type HavuzAdayi } from "./havuz";
+import { arsivKanitlariniUygula, arsivSorusuGerekenler, crossrefLisanslariniUygula, havuzaEkle, lisansSorusuGerekenler, type HavuzAdayi } from "./havuz";
 import type { CrossrefLisansKaydi } from "../pdf-dogrulama/adaylar";
+import type { ArsivLisansKaniti, ArsivSorgusu } from "../pdf-dogrulama/arsiv-lisansi";
+import { sorguKavramlari } from "./konu-uyumu";
+
+/** Bir arama zincirinde (ilk istek + devamlar) istenebilecek en son sayfa. */
+export const TOPLAM_SAYFA = 9;
 
 /** İstemciye giden doğrulanmış sonuç (geçici PDF'ten kurulur). */
 export type DogrulanmisSonuc = {
@@ -62,13 +73,13 @@ export type BitisNedeni = "yeterli" | "havuz_bitti" | "butce" | "iptal";
 export type AramaOlayi =
   | { tur: "durum"; incelenen: number; dogrulanan: number; havuz: number }
   | { tur: "sonuc"; sonuc: DogrulanmisSonuc }
-  | { tur: "bitti"; neden: BitisNedeni; incelenen: number; dogrulanan: number; eksikDizin: AramaSaglayici[] }
+  | { tur: "bitti"; neden: BitisNedeni; incelenen: number; dogrulanan: number; eksikDizin: AramaSaglayici[]; sonrakiSayfa: number | null }
   | { tur: "hata"; kod: "saglayici" | "depo" };
 
 export type AkisOlcumu = {
   sayfa: number;
   havuzaGiren: number;
-  elenen: { pdfAdayiYok: number; kunyeEksik: number; tekrar: number; yilDisi: number };
+  elenen: { pdfAdayiYok: number; kunyeEksik: number; tekrar: number; yilDisi: number; ilgisiz: number };
   motoraGiden: number;
   yenidenKullanilan: number;
   siniflar: Record<string, number>;
@@ -76,6 +87,11 @@ export type AkisOlcumu = {
   bildirimEksik: number;
   lisansSorusu: number;
   lisansSorusuHatasi: number;
+  arsivSorusu: number;
+  arsivLisansi: number;
+  arsivHatasi: number;
+  /** Motora giden eserlerin konu kararları (ölçüm). */
+  konu: Record<string, number>;
 };
 
 export type AkisBagimliliklari = {
@@ -86,6 +102,12 @@ export type AkisBagimliliklari = {
    * yapılmaz: aday düşer (güvenli yön).
    */
   lisansGetir?: (dois: string[], sinyal: AbortSignal) => Promise<Map<string, CrossrefLisansKaydi[]>>;
+  /** Kurumsal arşivin OAI kaydından lisans kanıtı (Faz 1D; verilmezse sorulmaz). null = ulaşılamadı/bağlanamadı. */
+  arsivLisansGetir?: (sorgu: ArsivSorgusu, sinyal: AbortSignal) => Promise<ArsivLisansKaniti | null>;
+  /** Devam isteğinde ilk sayfa (varsayılan 1). */
+  baslangicSayfasi?: number;
+  /** Sayfalar arası tekilleştirme kümesi; devamda önceki istekten gelir, akış sonunda güncel hâli çağıranda kalır. */
+  gorulen?: Set<string>;
   /** İki dizinin sayfasını harmanlar ve tekilleştirir (kayitlariBirlestir, sınırsız). */
   birlestir: (listeler: AramaKaydi[][]) => AramaKaydi[];
   /** Kullanıcının bu yayın için hâlâ geçerli geçici PDF'i (indirme yok). */
@@ -105,14 +127,18 @@ export type AkisBagimliliklari = {
 export const bosOlcum = (): AkisOlcumu => ({
   sayfa: 0,
   havuzaGiren: 0,
-  elenen: { pdfAdayiYok: 0, kunyeEksik: 0, tekrar: 0, yilDisi: 0 },
+  elenen: { pdfAdayiYok: 0, kunyeEksik: 0, tekrar: 0, yilDisi: 0, ilgisiz: 0 },
   motoraGiden: 0,
   yenidenKullanilan: 0,
   siniflar: {},
   depoHatasi: 0,
   lisansSorusu: 0,
   lisansSorusuHatasi: 0,
+  arsivSorusu: 0,
+  arsivLisansi: 0,
+  arsivHatasi: 0,
   bildirimEksik: 0,
+  konu: {},
 });
 
 const SAGLAYICILAR: AramaSaglayici[] = ["openalex", "crossref"];
@@ -128,11 +154,14 @@ export async function* dogrulanmisAra(filtre: AramaFiltresi, d: AkisBagimlilikla
     u?.();
   };
 
-  const gorulen = new Set<string>();
+  const gorulen = d.gorulen ?? new Set<string>();
+  const kavramlar = sorguKavramlari(filtre.sorgu);
   const havuz: HavuzAdayi[] = [];
   const tukenen = new Set<AramaSaglayici>();
   const eksik = new Set<AramaSaglayici>();
-  let sayfa = 0;
+  const ilkSayfa = Math.min(TOPLAM_SAYFA, Math.max(1, Math.trunc(d.baslangicSayfasi ?? 1)));
+  const sonSayfa = Math.min(TOPLAM_SAYFA, ilkSayfa - 1 + d.enFazlaSayfa);
+  let sayfa = ilkSayfa - 1;
   let incelenen = 0;
   let dogrulanan = 0;
   let baslatilan = 0;
@@ -145,7 +174,7 @@ export async function* dogrulanmisAra(filtre: AramaFiltresi, d: AkisBagimlilikla
   const sonrakiSayfa = (): Promise<boolean> => {
     sayfaSozu ??= (async () => {
       try {
-        if (sayfa >= d.enFazlaSayfa) return false;
+        if (sayfa >= sonSayfa) return false;
         const hedefler = SAGLAYICILAR.filter((s) => !tukenen.has(s) && !eksik.has(s));
         if (!hedefler.length) return false;
         sayfa++;
@@ -168,10 +197,28 @@ export async function* dogrulanmisAra(filtre: AramaFiltresi, d: AkisBagimlilikla
             olcum.lisansSorusuHatasi++;
           }
         }
-        const { eklenen, elenen } = havuzaEkle(birlesik, gorulen, filtre);
+        if (d.arsivLisansGetir) {
+          const sorular = arsivSorusuGerekenler(birlesik, kavramlar, filtre.sorgu);
+          if (sorular.length) {
+            olcum.arsivSorusu += sorular.length;
+            const kanitlar = await Promise.all(
+              sorular.map((q) =>
+                d.arsivLisansGetir!(q.sorgu, d.butce.sinyal()).catch(() => {
+                  olcum.arsivHatasi++;
+                  return null;
+                }),
+              ),
+            );
+            olcum.arsivLisansi += kanitlar.filter((k) => k?.durum === "lisans").length;
+            arsivKanitlariniUygula(sorular, kanitlar);
+          }
+        }
+        const { eklenen, elenen } = havuzaEkle(birlesik, gorulen, filtre, kavramlar);
         olcum.havuzaGiren += eklenen.length;
         for (const k of Object.keys(elenen) as (keyof typeof elenen)[]) olcum.elenen[k] += elenen[k];
         havuz.push(...eklenen);
+        // Öncelik sırası (havuz.ts → oncelikHesapla); sort kararlı: eşitlikte dizinin sırası korunur.
+        havuz.sort((a, b) => b.oncelik - a.oncelik);
         return true;
       } finally {
         sayfaSozu = null;
@@ -182,12 +229,13 @@ export async function* dogrulanmisAra(filtre: AramaFiltresi, d: AkisBagimlilikla
 
   const isci = async () => {
     while (!durmali()) {
+      // Sınır adayı ALMADAN önce: eskiden aday havuzdan çekilip sonra çıkılıyordu ve o aday ne işleniyor ne de devamda geri geliyordu (Faz 1D testi).
+      if (baslatilan >= d.enFazlaEser) return;
       const h = havuz.shift();
       if (!h) {
         if (!(await sonrakiSayfa())) return;
         continue;
       }
-      if (baslatilan >= d.enFazlaEser) return;
       baslatilan++;
       try {
         const onceki = await d.mevcut(h.yayinKimligi).catch(() => null);
@@ -200,6 +248,7 @@ export async function* dogrulanmisAra(filtre: AramaFiltresi, d: AkisBagimlilikla
           continue;
         }
         olcum.motoraGiden++;
+        olcum.konu[h.konu.karar] = (olcum.konu[h.konu.karar] ?? 0) + 1;
         const s = await d.dogrula(h);
         incelenen++;
         olcum.siniflar[s.sinif] = (olcum.siniflar[s.sinif] ?? 0) + 1;
@@ -271,7 +320,22 @@ export async function* dogrulanmisAra(filtre: AramaFiltresi, d: AkisBagimlilikla
       : d.butce.iptal === "iptal" ? "iptal"
       : d.butce.doldu() || baslatilan >= d.enFazlaEser ? "butce"
       : "havuz_bitti";
-    yield { tur: "bitti", neden, incelenen, dogrulanan, eksikDizin: [...eksik] };
+    /*
+      Devam: işlenmeden kalan havuz adayları görülmemiş sayılır ve son
+      sayfa devamda yeniden istenir (o sayfanın kalan adayları yeniden
+      havuza girer). Daha önceki sayfalardan kalanlar havuzun en düşük
+      öncelikli adaylarıdır; devamda yeniden sorulmazlar. Dizinlerden
+      biri hâlâ sayfa verebiliyorsa ya da havuzda aday kaldıysa ve toplam
+      sayfa sınırı aşılmadıysa devam önerilir.
+    */
+    for (const h of havuz) {
+      gorulen.delete(h.yayinKimligi);
+      if (h.beklenen.openAlexId) gorulen.delete(`openalex:${h.beklenen.openAlexId.replace(/^https?:\/\/openalex\.org\//i, "")}`);
+    }
+    const dizinKaldi = SAGLAYICILAR.some((s) => !tukenen.has(s) && !eksik.has(s));
+    const sonraki = havuz.length ? Math.max(ilkSayfa, sayfa) : sayfa + 1;
+    const devamSayfasi = neden !== "iptal" && (havuz.length > 0 || dizinKaldi) && sonraki <= TOPLAM_SAYFA ? sonraki : null;
+    yield { tur: "bitti", neden, incelenen, dogrulanan, eksikDizin: [...eksik], sonrakiSayfa: devamSayfasi };
   } finally {
     // Tüketici erken çıktıysa (bağlantı koptu) süren indirmeler kesilsin.
     d.butce.iptalEt("iptal");

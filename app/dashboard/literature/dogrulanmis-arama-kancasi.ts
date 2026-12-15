@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { useOturumDurumu } from "@/app/_components/oturum-durumu";
 import type { Metin } from "@/lib/dil";
 import type { AramaOlayi } from "@/lib/dogrulanmis-arama/akis";
-import { aramaBasladi, bosDurum, hataUygula, iptalUygula, olayUygula, type AramaDurumu, type HataKodu } from "@/lib/dogrulanmis-arama/istemci-durumu";
+import { aramaBasladi, bosDurum, devamBasladi, hataUygula, iptalUygula, olayUygula, type AramaDurumu, type HataKodu } from "@/lib/dogrulanmis-arama/istemci-durumu";
 
 /*
   DOĞRULANMIŞ ARAMA AKIŞI — istemci (Verified Sources, Faz 1C).
@@ -49,20 +49,25 @@ export function useDogrulanmisArama(durumAnahtari: string | null) {
 
   useEffect(() => () => iptalRef.current?.abort(), []);
 
-  const ara = useCallback(
-    async (filtre: AramaFiltresi) => {
+  /*
+    `devam` (Faz 1D): "Daha fazla doğrulanmış kaynak". Gösterilen sonuçlar
+    korunur; sunucuya hangi sayfadan devam edileceği ve gösterilen yayın
+    kimlikleri gider (yalnızca zaten gösterilmiş, doğrulanmış sonuçlar).
+  */
+  const calistir = useCallback(
+    async (filtre: AramaFiltresi, devam: { sayfa: number; gosterilen: string[] } | null) => {
       iptalRef.current?.abort();
       const iptal = new AbortController();
       iptalRef.current = iptal;
       const nesil = Math.max(nesilRef.current, durum.nesil) + 1;
       nesilRef.current = nesil;
-      setDurum(aramaBasladi(nesil));
+      setDurum((d) => (devam ? devamBasladi(d, nesil) : aramaBasladi(nesil)));
       let bitti = false;
       try {
         const yanit = await fetch("/api/dogrulanmis-arama", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(filtre),
+          body: JSON.stringify(devam ? { ...filtre, devam } : filtre),
           signal: iptal.signal,
           cache: "no-store",
         });
@@ -108,9 +113,19 @@ export function useDogrulanmisArama(durumAnahtari: string | null) {
     [durum.nesil, setDurum],
   );
 
+  const ara = useCallback((filtre: AramaFiltresi) => calistir(filtre, null), [calistir]);
+
+  const dahaFazla = useCallback(
+    (filtre: AramaFiltresi) => {
+      if (durum.evre !== "bitti" || durum.sonrakiSayfa == null) return;
+      return calistir(filtre, { sayfa: durum.sonrakiSayfa, gosterilen: durum.sonuclar.map((s) => s.yayinKimligi).slice(0, 100) });
+    },
+    [calistir, durum.evre, durum.sonrakiSayfa, durum.sonuclar],
+  );
+
   const iptalEt = useCallback(() => {
     iptalRef.current?.abort();
   }, []);
 
-  return { durum, ara, iptalEt };
+  return { durum, ara, dahaFazla, iptalEt };
 }

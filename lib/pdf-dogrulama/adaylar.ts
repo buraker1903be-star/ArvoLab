@@ -52,6 +52,8 @@ export type PdfAdayi = {
   kaynakAdi: string | null;
   /** Lisans eşlemesindeki çelişki ya da belirsizlik notu (kanıt için). */
   lisansNotu?: string | null;
+  /** Lisans kurumsal arşivin kendi OAI kaydından teyit edildiyse (Faz 1D, arsiv-lisansi.ts). */
+  arsivLisansi?: { sinif: LisansSinifi; tanitici: string } | null;
 };
 
 export const EN_FAZLA_ADAY = 5;

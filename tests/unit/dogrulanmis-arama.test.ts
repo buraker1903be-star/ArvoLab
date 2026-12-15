@@ -7,7 +7,7 @@ import { bildirimTamMi, kullanimHakki } from "@/lib/pdf-dogrulama/lisans";
 import type { DogrulamaSonucu } from "@/lib/pdf-dogrulama/motor";
 import { havuzaEkle, openAlexSayfaAdresi, crossrefSayfaAdresi, uygunAdaylar, surumTamamlanmisAdaylar, type HavuzAdayi } from "@/lib/dogrulanmis-arama/havuz";
 import { bosOlcum, dogrulanmisAra, type AkisBagimliliklari, type AramaOlayi, type DogrulanmisSonuc } from "@/lib/dogrulanmis-arama/akis";
-import { aramaBasladi, bosDurum, durumSatiri, hataUygula, METIN, olayUygula } from "@/lib/dogrulanmis-arama/istemci-durumu";
+import { aramaBasladi, bosDurum, devamBasladi, durumSatiri, hataUygula, METIN, olayUygula } from "@/lib/dogrulanmis-arama/istemci-durumu";
 
 /*
   VERIFIED SOURCES FAZ 1C — doğrulanmış arama (havuz, akış, ekran durumu).
@@ -89,20 +89,20 @@ test("C21/C19: havuz sayfalar arasında tekildir; DOI'siz yayın OpenAlex kimli�
   const doisiz = kayit({ doi: null, openAlexId: "https://openalex.org/W777" });
   const yazarsiz = kayit({ soyadlar: [] });
   const pdfsiz = kayit({ pdfAdaylari: [] });
-  const ilk = havuzaEkle([a, doisiz, yazarsiz, pdfsiz], gorulen, { sorgu: "x" });
+  const ilk = havuzaEkle([a, doisiz, yazarsiz, pdfsiz], gorulen, { sorgu: "resilience" });
   assert.deepEqual(ilk.eklenen.map((h) => h.yayinKimligi), ["doi:10.5/a", "openalex:W777"]);
   assert.equal(ilk.elenen.kunyeEksik, 1);
   assert.equal(ilk.elenen.pdfAdayiYok, 1);
-  const ikinci = havuzaEkle([kayit({ doi: "10.5/a" }), kayit({ doi: null, openAlexId: "W777" })], gorulen, { sorgu: "x" });
+  const ikinci = havuzaEkle([kayit({ doi: "10.5/a" }), kayit({ doi: null, openAlexId: "W777" })], gorulen, { sorgu: "resilience" });
   assert.equal(ikinci.eklenen.length, 0);
   assert.equal(ikinci.elenen.tekrar, 2);
 });
 
 test("havuz sorgusu dizin süzgeçlerini ve sayfalamayı kullanır", () => {
-  const o = new URL(openAlexSayfaAdresi({ sorgu: "x", yilDan: 2020 }, 2));
+  const o = new URL(openAlexSayfaAdresi({ sorgu: "resilience", yilDan: 2020 }, 2));
   assert.equal(o.searchParams.get("page"), "2");
   assert.match(o.searchParams.get("filter")!, /is_oa:true,has_pdf_url:true,best_oa_location\.license:cc-by\|cc-by-sa\|cc-by-nd\|cc0\|public-domain,from_publication_date:2020-01-01/);
-  const c = new URL(crossrefSayfaAdresi({ sorgu: "x" }, 3));
+  const c = new URL(crossrefSayfaAdresi({ sorgu: "resilience" }, 3));
   assert.equal(c.searchParams.get("offset"), "80");
   assert.match(c.searchParams.get("filter")!, /has-license:true,has-full-text:true/);
 });
@@ -146,19 +146,19 @@ test("C01/C02/C03/C04/C29: istemciye YALNIZCA tam doğrulanan ve depolanan yayı
   const kayitlar = [kayit(), kayit(), kayit(), kayit(), kayit({ pdfAdaylari: [] }), kayit()];
   const siniflar: DogrulamaSonucu["sinif"][] = ["kimlik_eslesmedi", "kullanim_hakki_dogrulanamadi", "gecici_hata", "pdf_gecersiz"];
   let i = 0;
-  const olaylar = await topla(dogrulanmisAra({ sorgu: "x" }, bagimlilik([kayitlar], async (h) => (i < siniflar.length ? reddedildi(siniflar[i++]) : dogrulandi(h)))));
+  const olaylar = await topla(dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([kayitlar], async (h) => (i < siniflar.length ? reddedildi(siniflar[i++]) : dogrulandi(h)))));
   const sonuclar = olaylar.filter((o) => o.tur === "sonuc");
   assert.equal(sonuclar.length, 1);
   // Sonuç dışındaki hiçbir olay yayın verisi taşımaz.
-  for (const o of olaylar.filter((x) => x.tur !== "sonuc")) assert.deepEqual(Object.keys(o).sort().filter((k) => !["tur", "incelenen", "dogrulanan", "havuz", "neden", "eksikDizin", "kod"].includes(k)), []);
-  assert.deepEqual(olaylar.at(-1), { tur: "bitti", neden: "havuz_bitti", incelenen: 5, dogrulanan: 1, eksikDizin: [] });
+  for (const o of olaylar.filter((x) => x.tur !== "sonuc")) assert.deepEqual(Object.keys(o).sort().filter((k) => !["tur", "incelenen", "dogrulanan", "havuz", "neden", "eksikDizin", "kod", "sonrakiSayfa"].includes(k)), []);
+  assert.deepEqual(olaylar.at(-1), { tur: "bitti", neden: "havuz_bitti", incelenen: 5, dogrulanan: 1, eksikDizin: [], sonrakiSayfa: null });
 });
 
 test("C32: motor 'dogrulandi' dese de bildirimi kurulamayan dosya ve depoya yazılamayan dosya gösterilmez", async () => {
   const eksikBildirim = kullanimHakki("cc-by", "vor", "publishedVersion"); // karar dogrulanamadi
   const olcum = bosOlcum();
   let n = 0;
-  const olaylar = await topla(dogrulanmisAra({ sorgu: "x" }, bagimlilik([[kayit(), kayit()]], async (h) => {
+  const olaylar = await topla(dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([[kayit(), kayit()]], async (h) => {
     const s = dogrulandi(h);
     return n++ === 0 ? { ...s, dosya: { ...s.dosya!, hak: { ...eksikBildirim, karar: "uygun" as const } } } : s;
   }, { kaydet: async () => null, olcum })));
@@ -171,7 +171,7 @@ test("C05/C06: ilk doğrulanan sonuç, yavaş adaylar bitmeden yayınlanır", as
   let yavasiBirak!: () => void;
   const yavas = new Promise<void>((coz) => (yavasiBirak = coz));
   const [hizli, ...yavaslar] = [kayit(), kayit(), kayit()];
-  const it = dogrulanmisAra({ sorgu: "x" }, bagimlilik([[...yavaslar, hizli]], async (h) => {
+  const it = dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([[...yavaslar, hizli]], async (h) => {
     // Birleştirme kaydın kopyasını üretir: nesne değil DOI karşılaştırılır.
     const hizliMi = h.kayit.doi === hizli.doi;
     if (!hizliMi) await yavas;
@@ -190,7 +190,7 @@ test("C05/C06: ilk doğrulanan sonuç, yavaş adaylar bitmeden yayınlanır", as
 test("C07: iptal süren indirmeleri keser ve aramayı 'iptal' ile bitirir", async () => {
   const butce = new SureButcesi(30_000);
   let kesildi = 0;
-  const it = dogrulanmisAra({ sorgu: "x" }, bagimlilik([[kayit(), kayit(), kayit(), kayit()]], (h) => new Promise((coz) => {
+  const it = dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([[kayit(), kayit(), kayit(), kayit()]], (h) => new Promise((coz) => {
     butce.sinyal().addEventListener("abort", () => { kesildi++; coz(reddedildi("islem_siniri")); });
     void h;
   }), { butce }));
@@ -208,7 +208,7 @@ test("hedefe ulaşınca kalan indirmeler kesilir ve yeni eser motora gitmez ('ye
   const kayitlar = Array.from({ length: 20 }, () => kayit());
   let cagri = 0;
   const olcum = bosOlcum();
-  const olaylar = await topla(dogrulanmisAra({ sorgu: "x" }, bagimlilik([kayitlar], async (h) => { cagri++; return dogrulandi(h); }, { hedef: 2, olcum })));
+  const olaylar = await topla(dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([kayitlar], async (h) => { cagri++; return dogrulandi(h); }, { hedef: 2, olcum })));
   assert.equal(olaylar.filter((o) => o.tur === "sonuc").length, 2);
   assert.equal((olaylar.at(-1) as { neden: string }).neden, "yeterli");
   assert.ok(cagri <= 4, `motora giden: ${cagri}`);
@@ -217,7 +217,7 @@ test("hedefe ulaşınca kalan indirmeler kesilir ve yeni eser motora gitmez ('ye
 test("eser sınırı (indirme yükü) dolunca 'butce' ile biter; havuz büyük olsa da kontrolsüz indirme yok", async () => {
   const kayitlar = Array.from({ length: 30 }, () => kayit());
   let cagri = 0;
-  const olaylar = await topla(dogrulanmisAra({ sorgu: "x" }, bagimlilik([kayitlar], async () => { cagri++; return reddedildi("kimlik_dogrulanamadi"); }, { enFazlaEser: 7 })));
+  const olaylar = await topla(dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([kayitlar], async () => { cagri++; return reddedildi("kimlik_dogrulanamadi"); }, { enFazlaEser: 7 })));
   assert.equal(cagri, 7);
   assert.equal((olaylar.at(-1) as { neden: string }).neden, "butce");
 });
@@ -228,7 +228,7 @@ test("sayfalama: havuz tükenince sonraki sayfa istenir, sayfa sınırında duru
   const d = bagimlilik(sayfalar, async (h) => dogrulandi(h), { enFazlaSayfa: 3 });
   const asil = d.sayfaGetir;
   d.sayfaGetir = async (s, n, sinyal) => { if (s === "openalex") istenen.push(n); return asil(s, n, sinyal); };
-  const olaylar = await topla(dogrulanmisAra({ sorgu: "x" }, d));
+  const olaylar = await topla(dogrulanmisAra({ sorgu: "resilience" }, d));
   assert.deepEqual(istenen, [1, 2, 3]);
   assert.equal(olaylar.filter((o) => o.tur === "sonuc").length, 3);
 });
@@ -236,15 +236,15 @@ test("sayfalama: havuz tükenince sonraki sayfa istenir, sayfa sınırında duru
 test("kullanıcının geçerli geçici PDF'i yeniden kullanılır (indirme yok)", async () => {
   const k = kayit();
   let cagri = 0;
-  const olaylar = await topla(dogrulanmisAra({ sorgu: "x" }, bagimlilik([[k]], async (h) => { cagri++; return dogrulandi(h); }, { mevcut: async (y) => ({ ...sonucKur({ kayit: k, yayinKimligi: y } as HavuzAdayi), geciciPdfId: "eski" }) })));
+  const olaylar = await topla(dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([[k]], async (h) => { cagri++; return dogrulandi(h); }, { mevcut: async (y) => ({ ...sonucKur({ kayit: k, yayinKimligi: y } as HavuzAdayi), geciciPdfId: "eski" }) })));
   assert.equal(cagri, 0);
   assert.equal((olaylar.find((o) => o.tur === "sonuc") as { sonuc: DogrulanmisSonuc }).sonuc.geciciPdfId, "eski");
 });
 
 test("C09/C10: iki dizine de ulaşılamazsa 'saglayici' hatası; hiç sonuç yoksa 'havuz_bitti' — ikisi aynı metni üretmez", async () => {
-  const hata = await topla(dogrulanmisAra({ sorgu: "x" }, bagimlilik([], async (h) => dogrulandi(h), { sayfaGetir: async () => { throw new Error("HTTP 503"); } })));
+  const hata = await topla(dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([], async (h) => dogrulandi(h), { sayfaGetir: async () => { throw new Error("HTTP 503"); } })));
   assert.deepEqual(hata, [{ tur: "hata", kod: "saglayici" }]);
-  const bos = await topla(dogrulanmisAra({ sorgu: "x" }, bagimlilik([[]], async (h) => dogrulandi(h))));
+  const bos = await topla(dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([[]], async (h) => dogrulandi(h))));
   assert.equal((bos.at(-1) as { neden: string }).neden, "havuz_bitti");
 
   let d1 = aramaBasladi(1);
@@ -255,7 +255,7 @@ test("C09/C10: iki dizine de ulaşılamazsa 'saglayici' hatası; hiç sonuç yok
   assert.deepEqual(durumSatiri(d2)!.metin, METIN.sonucYok);
   assert.notDeepEqual(durumSatiri(d1)!.metin, durumSatiri(d2)!.metin);
   // Bir dizin düştüyse arama sürer; eksik dizin bildirilir.
-  const yarim = await topla(dogrulanmisAra({ sorgu: "x" }, bagimlilik([[kayit()]], async (h) => dogrulandi(h), {
+  const yarim = await topla(dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([[kayit()]], async (h) => dogrulandi(h), {
     sayfaGetir: async (s) => { if (s === "crossref") throw new Error("HTTP 429"); return [kayit()]; },
     enFazlaSayfa: 1,
   })));
@@ -268,7 +268,7 @@ test("C08: eski aramanın olayları yeni aramanın durumunu değiştirmez", () =
   const eskiSonuc = sonucKur({ kayit: kayit(), yayinKimligi: "doi:10.9/eski" } as HavuzAdayi);
   let d = aramaBasladi(2);
   d = olayUygula(d, 1, { tur: "sonuc", sonuc: eskiSonuc });
-  d = olayUygula(d, 1, { tur: "bitti", neden: "yeterli", incelenen: 3, dogrulanan: 1, eksikDizin: [] });
+  d = olayUygula(d, 1, { tur: "bitti", neden: "yeterli", incelenen: 3, dogrulanan: 1, eksikDizin: [], sonrakiSayfa: null });
   d = hataUygula(d, 1, "saglayici");
   assert.deepEqual(d, aramaBasladi(2));
   // Güncel nesil uygulanır; aynı yayın iki kez eklenmez (C21).
@@ -336,7 +336,7 @@ test("lisans sorgusu akışta: düşerse aday elenir (güvenli yön), sayfa baş
   const calistir = async (lisansGetir: AkisBagimliliklari["lisansGetir"]) => {
     const olcum = bosOlcum();
     const dogrulanan: string[] = [];
-    for await (const o of dogrulanmisAra({ sorgu: "x", yilDan: null, yilaKadar: null }, {
+    for await (const o of dogrulanmisAra({ sorgu: "resilience", yilDan: null, yilaKadar: null }, {
       sayfaGetir: async (s, sayfa) => (s === "openalex" && sayfa === 1 ? [k] : []),
       birlestir: (l) => kayitlariBirlestir(l, 1000),
       mevcut: async () => null,
@@ -357,7 +357,7 @@ test("lisans sorgusu akışta: düşerse aday elenir (güvenli yön), sayfa baş
 test("C09/C10: bir dizine ulaşılamamışken sıfır sonuç 'sonuç yok' DEĞİL, servis hatasıdır (önizlemede görülen sıra)", async () => {
   // OpenAlex ilk sayfada 429, Crossref ilk sayfada boş olmayan ama elenen kayıt, ikinci sayfada 503.
   const elenen = kayit({ pdfAdaylari: [] });
-  const olaylar = await topla(dogrulanmisAra({ sorgu: "x", yilDan: null, yilaKadar: null }, bagimlilik([[elenen]], async (h) => dogrulandi(h), {
+  const olaylar = await topla(dogrulanmisAra({ sorgu: "resilience", yilDan: null, yilaKadar: null }, bagimlilik([[elenen]], async (h) => dogrulandi(h), {
     sayfaGetir: async (s, sayfa) => {
       if (s === "openalex") throw new Error("HTTP 429");
       if (sayfa === 1) return [elenen];
@@ -368,7 +368,7 @@ test("C09/C10: bir dizine ulaşılamamışken sıfır sonuç 'sonuç yok' DEĞİ
   assert.deepEqual(olaylar.at(-1), { tur: "hata", kod: "saglayici" });
   // Sonuç varsa liste gösterilir, eksik dizin bildirilir (hata değil).
   const iyi = kayit();
-  const kismi = await topla(dogrulanmisAra({ sorgu: "x", yilDan: null, yilaKadar: null }, bagimlilik([[iyi]], async (h) => dogrulandi(h), {
+  const kismi = await topla(dogrulanmisAra({ sorgu: "resilience", yilDan: null, yilaKadar: null }, bagimlilik([[iyi]], async (h) => dogrulandi(h), {
     sayfaGetir: async (s) => { if (s === "openalex") throw new Error("HTTP 429"); return [iyi]; },
     enFazlaSayfa: 1,
   })));
@@ -393,11 +393,88 @@ test("yalnızca OpenAlex'in söylediği kamu malı/CC0 kabul edilmez; aynı DOI'
 });
 
 test("C09/C10: doğrulanan PDF depoya yazılamadıysa sıfır sonuç 'sonuç yok' değil, kendi hata metni", async () => {
-  const olaylar = await topla(dogrulanmisAra({ sorgu: "x", yilDan: null, yilaKadar: null }, bagimlilik([[kayit()]], async (h) => dogrulandi(h), { kaydet: async () => null })));
+  const olaylar = await topla(dogrulanmisAra({ sorgu: "resilience", yilDan: null, yilaKadar: null }, bagimlilik([[kayit()]], async (h) => dogrulandi(h), { kaydet: async () => null })));
   assert.deepEqual(olaylar.at(-1), { tur: "hata", kod: "depo" });
   let d = aramaBasladi(1);
   d = olayUygula(d, 1, olaylar.at(-1)!);
   assert.deepEqual(durumSatiri(d)!.metin, METIN.depoHatasi);
   assert.notDeepEqual(durumSatiri(d)!.metin, METIN.sonucYok);
   assert.notDeepEqual(durumSatiri(d)!.metin, METIN.servisHatasi);
+});
+
+/* ---------- Faz 1D: konu uyumu, öncelik, kontrollü devam ---------- */
+
+test("D19: ilgisiz yayın indirilmez; ilgili yayın, lisans kanıtı güçlü olan önce motora gider", async () => {
+  const ilgisiz = kayit({ baslik: "E-Devlet hizmetlerinin kullanımı" });
+  const zayifKanit = kayit({ baslik: "Resilience in nurses", pdfAdaylari: [oa("https://oa.example/zayif.pdf", "cc-by-4.0", { surum: "acceptedVersion", lisansSurumu: "am" })] });
+  const gucluKanit = kayit({ baslik: "Resilience in nursing students" });
+  const sira: string[] = [];
+  const olcum = bosOlcum();
+  const olaylar = await topla(
+    dogrulanmisAra({ sorgu: "resilience nursing" }, bagimlilik([[ilgisiz, zayifKanit, gucluKanit]], async (h) => {
+      sira.push(h.kayit.baslik);
+      return dogrulandi(h);
+    }, { esZamanli: 1, olcum })),
+  );
+  assert.deepEqual(sira, ["Resilience in nursing students", "Resilience in nurses"]);
+  assert.equal(olcum.elenen.ilgisiz, 1);
+  assert.equal(olaylar.filter((o) => o.tur === "sonuc").length, 2);
+});
+
+test("kontrollü devam: bitti.sonrakiSayfa önerilir; devam görülen yayınları yeniden işlemez ve kendi sayfasından başlar", async () => {
+  const s1 = [kayit(), kayit()];
+  const s2 = [kayit()];
+  // İlk arama: eser sınırı 1 → havuzda aday kalır, son sayfa (1) devamda yeniden istenir.
+  const gorulen = new Set<string>();
+  const ilk = await topla(dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([s1, s2], async (h) => dogrulandi(h), { enFazlaEser: 1, esZamanli: 1, enFazlaSayfa: 1, gorulen })));
+  const bitti1 = ilk.at(-1) as Extract<AramaOlayi, { tur: "bitti" }>;
+  assert.equal(bitti1.neden, "butce");
+  assert.equal(bitti1.sonrakiSayfa, 1);
+  const gosterilen = ilk.filter((o): o is Extract<AramaOlayi, { tur: "sonuc" }> => o.tur === "sonuc").map((o) => o.sonuc.yayinKimligi);
+  assert.equal(gosterilen.length, 1);
+  // Devam (aynı görülen kümesi): ilk sonuç yeniden gelmez, kalan aday ve 2. sayfa işlenir.
+  const istenen: number[] = [];
+  const ikinci = await topla(
+    dogrulanmisAra({ sorgu: "resilience" }, bagimlilik([s1, s2], async (h) => dogrulandi(h), {
+      baslangicSayfasi: 1, gorulen, enFazlaSayfa: 3,
+      sayfaGetir: async (s, n) => {
+        if (s === "openalex") istenen.push(n);
+        return s === "openalex" ? [s1, s2][n - 1] ?? [] : [];
+      },
+    })),
+  );
+  const yeni = ikinci.filter((o): o is Extract<AramaOlayi, { tur: "sonuc" }> => o.tur === "sonuc").map((o) => o.sonuc.yayinKimligi);
+  assert.equal(yeni.length, 2);
+  assert.ok(!yeni.some((k) => gosterilen.includes(k)));
+  assert.deepEqual(istenen, [1, 2, 3]);
+  const bitti2 = ikinci.at(-1) as Extract<AramaOlayi, { tur: "bitti" }>;
+  // Dizin tükendi ve havuz boş: devam önerilmez.
+  assert.equal(bitti2.sonrakiSayfa, null);
+});
+
+test("kontrollü devam: toplam sayfa sınırı (9) aşılamaz; iptal edilen arama devam önermez", async () => {
+  const sonsuz = Array.from({ length: 12 }, () => [kayit()]);
+  const olaylar = await topla(dogrulanmisAra({ sorgu: "resilience" }, bagimlilik(sonsuz, async (h) => dogrulandi(h), { baslangicSayfasi: 8, enFazlaSayfa: 3 })));
+  const b = olaylar.at(-1) as Extract<AramaOlayi, { tur: "bitti" }>;
+  assert.equal(olaylar.filter((o) => o.tur === "sonuc").length, 2);
+  assert.equal(b.sonrakiSayfa, null);
+  const butce = new SureButcesi(30_000);
+  butce.iptalEt("iptal");
+  const iptal = await topla(dogrulanmisAra({ sorgu: "resilience" }, bagimlilik(sonsuz, async (h) => dogrulandi(h), { butce })));
+  const bi = iptal.at(-1) as Extract<AramaOlayi, { tur: "bitti" }>;
+  assert.equal(bi.sonrakiSayfa, null);
+});
+
+test("istemci: devam önceki sonuçları korur, eski neslin olayı uygulanmaz", () => {
+  const a = sonucKur({ kayit: kayit(), yayinKimligi: "doi:10.9/a" } as HavuzAdayi);
+  let d = aramaBasladi(1);
+  d = olayUygula(d, 1, { tur: "sonuc", sonuc: a });
+  d = olayUygula(d, 1, { tur: "bitti", neden: "yeterli", incelenen: 4, dogrulanan: 1, eksikDizin: [], sonrakiSayfa: 4 });
+  assert.equal(d.sonrakiSayfa, 4);
+  const devam = devamBasladi(d, 2);
+  assert.deepEqual([devam.evre, devam.sonuclar.length, devam.sonrakiSayfa, devam.nesil], ["araniyor", 1, null, 2]);
+  assert.equal(olayUygula(devam, 1, { tur: "sonuc", sonuc: sonucKur({ kayit: kayit(), yayinKimligi: "doi:10.9/eski" } as HavuzAdayi) }), devam);
+  // Devam önerilmemiş ya da süren aramadan devam başlamaz.
+  assert.equal(devamBasladi({ ...d, sonrakiSayfa: null }, 3).evre, "bitti");
+  assert.equal(devamBasladi(aramaBasladi(5), 6).nesil, 5);
 });

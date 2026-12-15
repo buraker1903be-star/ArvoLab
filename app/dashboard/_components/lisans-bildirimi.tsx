@@ -13,9 +13,14 @@ import { useCeviri } from "@/app/_components/dil-saglayici";
   bildirimTamMi). CC BY-ND dosya DEĞİŞTİRİLMEDEN sunulur; burada bunu
   kullanıcıya da söyleriz.
 
-  `kisa`: sonuç kartındaki tek satır (lisans adı + bağlantı). Tam hâli
-  görüntüleyicinin yanında: yazarlar, özgün kaynak, sürüm, atıf ve
-  değiştirmeme yükümlülüğü.
+  `kisa`: sonuç kartındaki tek satır (lisans adı + bağlantı). Tam hâli:
+  yazarlar, özgün kaynak, sürüm, atıf ve değiştirmeme yükümlülüğü.
+
+  `acilir` (Faz 1D §10): görüntüleyicide. Eskiden tam bildirim PDF'in
+  altında sabit duruyordu ve telefonda okuma alanının üçte birini
+  yiyordu. Şimdi lisans adı, bağlantısı ve "değiştirilmeden" notu HER
+  ZAMAN görünen özet satırında; yazarlar/özgün kaynak/sürüm tek dokunuşla
+  açılan ayrıntıda (yerel <details>, klavye ve ekran okuyucu desteği).
 */
 const SURUM_ADI = {
   publishedVersion: { tr: "Yayımlanmış sürüm", en: "Published version" },
@@ -33,12 +38,14 @@ export default function LisansBildirimi({
   ozgunKaynak,
   yayinSurumu,
   kisa = false,
+  acilir = false,
 }: {
   bildirim: Bildirim;
   yazarlar?: string[];
   ozgunKaynak?: string | null;
   yayinSurumu?: string | null;
   kisa?: boolean;
+  acilir?: boolean;
 }) {
   const t = useCeviri();
   const lisans = bildirim.kanonikAdres ? (
@@ -49,6 +56,21 @@ export default function LisansBildirimi({
   ) : (
     <span>{bildirim.lisansAdi}</span>
   );
+  if (acilir) {
+    return (
+      <details className="lisans-bildirimi-acilir" data-lisans={bildirim.lisansAdi}>
+        <summary>
+          <span className="lisans-bildirimi-ozet">
+            {t({ tr: "Lisans: ", en: "License: " })}
+            {lisans}
+            {bildirim.degistirmeden ? t({ tr: " · Değiştirilmeden sunulur", en: " · Provided unmodified" }) : null}
+          </span>
+          <span className="lisans-bildirimi-ayrinti-etiketi">{t({ tr: "Atıf ve kaynak bilgisi", en: "Attribution and source" })}</span>
+        </summary>
+        <LisansBildirimi bildirim={bildirim} yazarlar={yazarlar} ozgunKaynak={ozgunKaynak} yayinSurumu={yayinSurumu} />
+      </details>
+    );
+  }
   if (kisa) {
     return (
       <p className="lisans-bildirimi-kisa muted text-sm" data-lisans={bildirim.lisansAdi}>

@@ -20,6 +20,8 @@ import * as gercek from "../../lib/dogrulanmis-arama/saglayici";
 export const SAYFA_UST_SURE_MS = gercek.SAYFA_UST_SURE_MS;
 export type SayfaOlcumu = gercek.SayfaOlcumu;
 export const lisansGetirici = gercek.lisansGetirici;
+export const arsivLisansGetirici = gercek.arsivLisansGetirici;
+export const ARSIV_UST_SURE_MS = gercek.ARSIV_UST_SURE_MS;
 
 const CC_BY_4 = "https://creativecommons.org/licenses/by/4.0/";
 const ORNEK: { doi: string; pdf: string; lisans: string | null }[] = [

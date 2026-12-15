@@ -1,16 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { BadgeCheck, Search, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { ArrowLeft, BadgeCheck, FileText, Search, X } from "lucide-react";
 import Dialog from "@/app/dashboard/_components/dialog";
 import { createCitationSource, getLiteratureSources, lookupDoi, type LiteratureSource } from "@/app/actions/literature";
 import type { DogrulanmisSonuc } from "@/lib/dogrulanmis-arama/akis";
-import { durumSatiri } from "@/lib/dogrulanmis-arama/istemci-durumu";
+import { durumSatiri, METIN } from "@/lib/dogrulanmis-arama/istemci-durumu";
 import { useDogrulanmisArama } from "@/app/dashboard/literature/dogrulanmis-arama-kancasi";
 import LisansBildirimi from "@/app/dashboard/_components/lisans-bildirimi";
 import { cumleSorgusu, kutuphanedenEslesenler } from "@/lib/cumle-kaynak";
 import { showToast } from "@/app/dashboard/_components/toast-events";
 import { useCeviri } from "@/app/_components/dil-saglayici";
+
+const PdfGoruntuleyici = dynamic(() => import("./pdf-goruntuleyici"), { ssr: false });
 
 /*
   CÜMLEYE KAYNAK BUL penceresi (03.11.2026). Kurallar lib/cumle-kaynak.ts'te.
@@ -43,9 +46,23 @@ export default function KaynakBulPenceresi({
   const [kutuphaneOkunamadi, setKutuphaneOkunamadi] = useState(false);
   // Pencere her cümle için yeniden kurulur (çağıranda key), ifade ilk değerden gelir.
   const [sorgu, setSorgu] = useState(() => cumleSorgusu(cumle));
-  const { durum: arama, ara: akisiBaslat, iptalEt } = useDogrulanmisArama(null);
+  const { durum: arama, ara: akisiBaslat, dahaFazla, iptalEt } = useDogrulanmisArama(null);
   const ariyor = arama.evre === "araniyor";
   const [ekleniyor, setEkleniyor] = useState<string | null>(null);
+  /*
+    PDF ÖNİZLEMESİ (Faz 1D §8): ortak PdfGoruntuleyici, geçici PDF
+    adresiyle. Pencerenin İÇİNDE açılır (ikinci bir pencere üst üste
+    binmez): sonuç listesi aynı bileşende kalır, "Sonuçlara dön" ile
+    kaybolmadan geri gelinir ve odak açılan kartın düğmesine döner.
+    Açmak kaynak eklemez, atıf yapmaz (C13).
+  */
+  const [acikPdf, setAcikPdf] = useState<DogrulanmisSonuc | null>(null);
+  const donulecek = useRef<string | null>(null);
+  useEffect(() => {
+    if (acikPdf || !donulecek.current) return;
+    document.querySelector<HTMLButtonElement>(`[data-pdf-ac="${donulecek.current}"]`)?.focus();
+    donulecek.current = null;
+  }, [acikPdf]);
 
   useEffect(() => {
     if (!open) return;
@@ -64,9 +81,11 @@ export default function KaynakBulPenceresi({
 
   const eslesen = kutuphane ? kutuphanedenEslesenler(cumle, kutuphane) : [];
 
+  const filtre = () => ({ sorgu: sorgu.trim(), yilDan: null, yilaKadar: null, projectId, gunlukDisi: true });
   const ara = () => {
     if (sorgu.trim().length < 3) return;
-    void akisiBaslat({ sorgu: sorgu.trim(), yilDan: null, yilaKadar: null, projectId, gunlukDisi: true });
+    setAcikPdf(null);
+    void akisiBaslat(filtre());
   };
 
   const doiAnahtari = (d: string | null | undefined) => (d ?? "").toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//, "");
@@ -129,7 +148,27 @@ export default function KaynakBulPenceresi({
         en: "Searches your library first, then OpenAlex and Crossref; index results are only publications with a verified full-text PDF. Matching is based on shared words in the title: confirm by reading that the source actually supports your sentence.",
       })}
     >
-      <div className="stack-sm">
+      {acikPdf ? (
+        <div className="gecici-pdf-onizleme gecici-pdf-onizleme--pencere" data-gecici-pdf={acikPdf.geciciPdfId}>
+          <div className="gecici-pdf-onizleme-ust">
+            <button
+              type="button"
+              className="projects-filter-button button-compact"
+              data-sonuclara-don=""
+              onClick={() => {
+                donulecek.current = acikPdf.geciciPdfId;
+                setAcikPdf(null);
+              }}
+            >
+              <ArrowLeft size={14} aria-hidden="true" /> {t({ tr: "Sonuçlara dön", en: "Back to results" })}
+            </button>
+            <b className="gecici-pdf-onizleme-baslik">{acikPdf.baslik}</b>
+          </div>
+          <PdfGoruntuleyici key={acikPdf.geciciPdfId} pdfId={acikPdf.geciciPdfId} kaynakAdresi={`/api/gecici-pdf/${acikPdf.geciciPdfId}`} onSecim={() => undefined} kompakt />
+          <LisansBildirimi acilir bildirim={acikPdf.lisans} yazarlar={acikPdf.yazarlar} ozgunKaynak={acikPdf.ozgunKaynak} yayinSurumu={acikPdf.yayinSurumu} />
+        </div>
+      ) : null}
+      <div className="stack-sm" hidden={acikPdf !== null}>
         <h3 className="pencere-kart-baslik">{t({ tr: "Kütüphanenizden", en: "From your library" })}</h3>
         {kutuphaneOkunamadi ? (
           <p className="muted text-sm">{t({ tr: "Kütüphaneniz okunamadı.", en: "Your library couldn't be read." })}</p>
@@ -211,17 +250,29 @@ export default function KaynakBulPenceresi({
                   </small>
                   <LisansBildirimi bildirim={k.lisans} kisa />
                 </span>
-                <button
-                  type="button"
-                  className="projects-filter-button button-compact"
-                  disabled={ekleniyor !== null}
-                  onClick={() => void ekleVeAtifYap(k)}
-                >
-                  {ekleniyor === k.yayinKimligi ? t({ tr: "Ekleniyor…", en: "Adding…" }) : kutuphanede(k) ? t({ tr: "Atıf ekle", en: "Cite" }) : t({ tr: "Ekle ve atıf yap", en: "Add and cite" })}
-                </button>
+                <span className="kaynak-bul-eylemler">
+                  <button type="button" className="projects-filter-button button-compact" data-pdf-ac={k.geciciPdfId} onClick={() => setAcikPdf(k)}>
+                    <FileText size={14} aria-hidden="true" /> {t({ tr: "PDF'i Aç", en: "Open PDF" })}
+                  </button>
+                  <button
+                    type="button"
+                    className="projects-filter-button button-compact"
+                    disabled={ekleniyor !== null}
+                    onClick={() => void ekleVeAtifYap(k)}
+                  >
+                    {ekleniyor === k.yayinKimligi ? t({ tr: "Ekleniyor…", en: "Adding…" }) : kutuphanede(k) ? t({ tr: "Atıf ekle", en: "Cite" }) : t({ tr: "Ekle ve atıf yap", en: "Add and cite" })}
+                  </button>
+                </span>
               </li>
             ))}
           </ul>
+        ) : null}
+        {arama.evre === "bitti" && arama.sonrakiSayfa != null ? (
+          <div className="dogrulanmis-devam">
+            <button type="button" className="projects-filter-button button-compact" data-daha-fazla="" onClick={() => void dahaFazla(filtre())}>
+              <Search size={14} aria-hidden="true" /> {t(METIN.dahaFazla)}
+            </button>
+          </div>
         ) : null}
       </div>
     </Dialog>

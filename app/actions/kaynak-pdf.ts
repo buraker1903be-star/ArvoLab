@@ -596,3 +596,22 @@ export async function kaynakKunyeDurumlari(projectId: string): Promise<{ satirla
   }
   return { satirlar: [...enIyi.values()] };
 }
+
+/*
+  KAYITLI PROJE PDF'İNİN LİSANS BİLDİRİMİ (Verified Sources, Faz 1D §10).
+  Eskiden lisans bildirimi yalnızca geçici önizlemede ve ZIP raporundaydı;
+  çalışmaya kayıtlı PDF görüntüleyicide (Yazım Stüdyosu, Kaynaklar)
+  hiç yoktu. Kaynak: satırın KENDİ doğrulama hükmü (paketLisansi — ZIP ile
+  aynı kural): yalnızca "dogrulandi" ve bildirimi tam olan dosya. Okuma
+  kullanıcının kendi istemcisiyle (RLS, çalışma klasörü erişimi). Hüküm
+  yoksa (eski kayıt, elle yüklenen PDF) null: uydurma bildirim gösterilmez.
+  Sütunlar yoksa (migration uygulanmamış ortam) da null.
+*/
+export async function kaynakPdfLisansi(pdfId: string): Promise<PaketLisansi | null> {
+  if (!UUID.test(pdfId)) return null;
+  const ctx = await getAuthContext();
+  if (!ctx) return null;
+  const { data, error } = await ctx.supabase.from("kaynak_pdfleri").select("dogrulama_sinifi, dogrulama_kanit").eq("id", pdfId).maybeSingle();
+  if (error || !data) return null;
+  return paketLisansi(data as { dogrulama_sinifi?: string | null; dogrulama_kanit?: unknown });
+}

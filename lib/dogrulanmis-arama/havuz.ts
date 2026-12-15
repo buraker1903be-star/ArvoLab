@@ -22,17 +22,31 @@
      için zaten doğrulanmış geçici PDF'i varsa o önce (indirme yok).
   5. Aynı yayın iki kez gösterilmez (C21): yayın kimliği (DOI ya da
      OpenAlex) sayfalar arasında da tekildir.
+
+  FAZ 1D (15.12.2026) — VERİM, KURAL GEVŞETMEDEN:
+  6. Konu uyumu (konu-uyumu.ts): başlık/özette sorgunun hiçbir kavramı
+     geçmeyen yayın İNDİRİLMEZ (Faz 1C'deki ilgisiz e-Devlet tezi).
+  7. Öncelik: havuz dizin sırasıyla değil `oncelik` ile işlenir — önce
+     konu uyumu, sonra lisans kanıtının gücü (Crossref/arşiv teyitli ya
+     da sürümlü yayıncı lisansı), sonra konum (yayıncının doğrudan PDF'i).
+     Böylece 30 eserlik indirme sınırı en olası adaylara harcanır.
+  8. Kurumsal arşiv kanıtı (lib/pdf-dogrulama/arsiv-lisansi.ts): DOI'siz
+     kamu malı/CC0 ya da sürümsüz CC adayı, arşivin KENDİ OAI kaydı aynı
+     lisansı veriyorsa geçer.
 */
 
 import type { AramaFiltresi, AramaKaydi } from "../literatur-arama";
 import { lisansSurumunuTamamla, type BeklenenYayin, type CrossrefLisansKaydi, type PdfAdayi } from "../pdf-dogrulama/adaylar";
 import { yayinKimligi } from "../pdf-dogrulama/hukum";
 import { bildirimTamMi, kullanimHakki, lisansiCoz } from "../pdf-dogrulama/lisans";
+import { arsivLisansiniUygula, arsivSorgusu, type ArsivLisansKaniti, type ArsivSorgusu } from "../pdf-dogrulama/arsiv-lisansi";
+import { genisletilmisSorgu, konuSirasi, konuUyumu, sorguKavramlari, type KonuUyumu, type SorguKavrami } from "./konu-uyumu";
 
 /** OpenAlex'te motorun kabul edebileceği lisanslar (lisans.ts → tabloKarari "uygun"). */
 export const KABUL_EDILEBILIR_LISANSLAR = ["cc-by", "cc-by-sa", "cc-by-nd", "cc0", "public-domain"] as const;
 
-export const OPENALEX_SAYFA_BOYU = 50;
+/* Faz 1D: OpenAlex arama isteği sayfa boyundan bağımsız 10 kredi ($0,001); per_page üst sınırı 100 (help.openalex.org). Aynı bedelle iki kat aday. */
+export const OPENALEX_SAYFA_BOYU = 100;
 export const CROSSREF_SAYFA_BOYU = 40;
 /** Bir aramada istenebilecek en çok sayfa (her dizinde). Havuz üst sınırı ~ 3×(50+40). */
 export const EN_FAZLA_SAYFA = 3;
@@ -41,6 +55,8 @@ export const EN_FAZLA_SAYFA = 3;
 const OPENALEX_ALANLARI = [
   "id", "doi", "title", "display_name", "publication_year", "type", "cited_by_count", "authorships",
   "primary_location", "best_oa_location", "locations", "open_access",
+  // Faz 1D: konu uyumu için özet (yalnızca sunucuda; istemciye gitmez).
+  "abstract_inverted_index",
 ].join(",");
 
 const yilSinirla = (deger: number | null | undefined): number | null => {
@@ -51,7 +67,8 @@ const yilSinirla = (deger: number | null | undefined): number | null => {
 
 export function openAlexSayfaAdresi(filtre: AramaFiltresi, sayfa: number): string {
   const url = new URL("https://api.openalex.org/works");
-  url.searchParams.set("search", filtre.sorgu);
+  // Türkçe sorgunun sözlükteki İngilizce karşılığı OR ile eklenir (konu-uyumu.ts → genisletilmisSorgu; ek istek yok).
+  url.searchParams.set("search", genisletilmisSorgu(filtre.sorgu));
   url.searchParams.set("per-page", String(OPENALEX_SAYFA_BOYU));
   url.searchParams.set("page", String(Math.max(1, Math.trunc(sayfa))));
   url.searchParams.set("select", OPENALEX_ALANLARI);
@@ -69,7 +86,7 @@ export function crossrefSayfaAdresi(filtre: AramaFiltresi, sayfa: number): strin
   url.searchParams.set("query.bibliographic", filtre.sorgu);
   url.searchParams.set("rows", String(CROSSREF_SAYFA_BOYU));
   url.searchParams.set("offset", String((Math.max(1, Math.trunc(sayfa)) - 1) * CROSSREF_SAYFA_BOYU));
-  url.searchParams.set("select", "DOI,title,author,issued,published-print,published-online,container-title,URL,type,is-referenced-by-count,license,link");
+  url.searchParams.set("select", "DOI,title,author,issued,published-print,published-online,container-title,URL,type,is-referenced-by-count,license,link,abstract");
   const suzgecler = ["has-license:true", "has-full-text:true"];
   const dan = yilSinirla(filtre.yilDan);
   const kadar = yilSinirla(filtre.yilaKadar);
@@ -133,7 +150,54 @@ function kamuMaliTeyitli(a: PdfAdayi, crossref: CrossrefLisansKaydi[]): boolean 
   if (a.saglayici !== "openalex") return true;
   const sinif = lisansiCoz(a.lisans).sinif;
   if (sinif !== "kamu_mali" && sinif !== "cc0") return true;
+  // Faz 1D: arşivin kendi OAI kaydı aynı sınıfı verdiyse (arsivLisansiniUygula yalnızca çelişkisiz kanıtı yazar).
+  if (a.arsivLisansi?.sinif === sinif) return true;
   return crossref.some((l) => lisansiCoz(l.url).sinif === sinif);
+}
+
+/*
+  ARŞİV LİSANS SORUSU (Faz 1D §6). Havuza giremeyecek (uygun adayı
+  olmayan) ve konuyla ilgisiz OLMAYAN kayıtlarda, DSpace öğesine yoldan
+  bağlanabilen OpenAlex arşiv adayı için arşivin OAI kaydı sorulur.
+  Yalnızca kanıtı eksik olan lisanslar: kamu malı/CC0 (teyit ister),
+  sürümsüz CC ya da lisanssız konum. Sayfa başına üst sınır var.
+*/
+export const ARSIV_SORUSU_SAYFA = 6;
+
+export type ArsivSorusu = { kayit: AramaKaydi; adayNo: number; sorgu: ArsivSorgusu };
+
+export function arsivSorusuGerekenler(kayitlar: AramaKaydi[], kavramlar: SorguKavrami[], sorgu: string, enFazla = ARSIV_SORUSU_SAYFA): ArsivSorusu[] {
+  const sorular: ArsivSorusu[] = [];
+  const sorulan = new Set<string>();
+  for (const k of kayitlar) {
+    if (sorular.length >= enFazla) break;
+    if (uygunAdaylar(surumTamamlanmisAdaylar(k)).length) continue;
+    if (konuUyumu(sorgu, { baslik: k.baslik, ozet: k.ozet, tur: k.tur }, kavramlar).karar === "ilgisiz") continue;
+    const adaylar = k.pdfAdaylari ?? [];
+    for (let i = 0; i < adaylar.length; i++) {
+      const a = adaylar[i];
+      if (a.saglayici !== "openalex" || !a.dogrudanPdf || !a.surum || a.arsivLisansi) continue;
+      const c = lisansiCoz(a.lisans);
+      const kanitEksik = c.sinif === "kamu_mali" || c.sinif === "cc0" || c.sinif === "bilinmiyor" || (SURUMLU.has(c.sinif) && !c.surum);
+      if (!kanitEksik) continue;
+      const q = arsivSorgusu(a);
+      if (!q || sorulan.has(q.tanitici)) continue;
+      sorulan.add(q.tanitici);
+      sorular.push({ kayit: k, adayNo: i, sorgu: q });
+      break;
+    }
+  }
+  return sorular;
+}
+
+/** Arşiv yanıtlarını adaylara uygular (null = arşive ulaşılamadı/kayıt öğeye bağlanamadı: aday değişmez). */
+export function arsivKanitlariniUygula(sorular: ArsivSorusu[], kanitlar: (ArsivLisansKaniti | null)[]): void {
+  sorular.forEach((s, i) => {
+    const k = kanitlar[i];
+    const adaylar = s.kayit.pdfAdaylari;
+    if (!k || !adaylar?.[s.adayNo]) return;
+    adaylar[s.adayNo] = arsivLisansiniUygula(adaylar[s.adayNo], k);
+  });
 }
 
 /*
@@ -202,7 +266,27 @@ export type HavuzAdayi = {
   adaylar: PdfAdayi[];
   /** "doi:…" ya da "openalex:W…" (hükmün ve geçici PDF'in yayın kimliği). */
   yayinKimligi: string;
+  /** Konu uyumu (yalnızca sıralama/eleme; hükme yazılmaz). */
+  konu: KonuUyumu;
+  /** İşlenme önceliği (büyük önce). */
+  oncelik: number;
 };
+
+/*
+  LİSANS KANITININ GÜCÜ (yalnızca sıralama): ikinci bir kaynağın teyit
+  ettiği ya da sürümüyle gelen yayıncı lisansı, indirildikten sonra
+  "kullanım hakkı doğrulanamadı"ya düşme ihtimali en düşük adaydır.
+*/
+function kanitGucu(a: PdfAdayi): number {
+  if (a.arsivLisansi || a.saglayici === "crossref" || a.lisansNotu?.startsWith("surum_crossref")) return 1;
+  return a.surum === "publishedVersion" ? 0.8 : 0.6;
+}
+
+export function oncelikHesapla(konu: KonuUyumu, adaylar: PdfAdayi[]): number {
+  const ilk = adaylar[0];
+  const konum = ilk && (ilk.konumTuru === "best_oa" || ilk.konumTuru === "konum" || ilk.konumTuru === "crossref_link") ? 0.2 : 0;
+  return Math.round((konuSirasi(konu) * 10 + (ilk ? kanitGucu(ilk) * 2 : 0) + konum) * 1000) / 1000;
+}
 
 /**
  * Bir sayfanın kayıtlarından havuza girecekler. `gorulen` sayfalar arası
@@ -210,10 +294,12 @@ export type HavuzAdayi = {
  * süzgecinin yanında sonuçta da uygulanır (lib/literatur-arama.ts ile aynı
  * gerekçe: birleşik kaydın yılı aralık dışına düşebilir).
  */
-export function havuzaEkle(kayitlar: AramaKaydi[], gorulen: Set<string>, filtre: AramaFiltresi): { eklenen: HavuzAdayi[]; elenen: { pdfAdayiYok: number; kunyeEksik: number; tekrar: number; yilDisi: number } } {
+export type Elenenler = { pdfAdayiYok: number; kunyeEksik: number; tekrar: number; yilDisi: number; ilgisiz: number };
+
+export function havuzaEkle(kayitlar: AramaKaydi[], gorulen: Set<string>, filtre: AramaFiltresi, kavramlar: SorguKavrami[] = sorguKavramlari(filtre.sorgu)): { eklenen: HavuzAdayi[]; elenen: Elenenler } {
   const dan = yilSinirla(filtre.yilDan);
   const kadar = yilSinirla(filtre.yilaKadar);
-  const elenen = { pdfAdayiYok: 0, kunyeEksik: 0, tekrar: 0, yilDisi: 0 };
+  const elenen: Elenenler = { pdfAdayiYok: 0, kunyeEksik: 0, tekrar: 0, yilDisi: 0, ilgisiz: 0 };
   const eklenen: HavuzAdayi[] = [];
   for (const kayit of kayitlar) {
     if ((dan != null && kayit.yil != null && kayit.yil < dan) || (kadar != null && kayit.yil != null && kayit.yil > kadar)) {
@@ -240,7 +326,13 @@ export function havuzaEkle(kayitlar: AramaKaydi[], gorulen: Set<string>, filtre:
     }
     gorulen.add(kimlik);
     if (oaAnahtar) gorulen.add(oaAnahtar);
-    eklenen.push({ kayit, beklenen, adaylar, yayinKimligi: kimlik });
+    // Konu uyumu indirmeden ÖNCE: ilgisiz yayın indirme bütçesi harcamaz (Faz 1D §7).
+    const konu = konuUyumu(filtre.sorgu, { baslik: kayit.baslik, ozet: kayit.ozet, tur: kayit.tur }, kavramlar);
+    if (konu.karar === "ilgisiz") {
+      elenen.ilgisiz++;
+      continue;
+    }
+    eklenen.push({ kayit, beklenen, adaylar, yayinKimligi: kimlik, konu, oncelik: oncelikHesapla(konu, adaylar) });
   }
   return { eklenen, elenen };
 }

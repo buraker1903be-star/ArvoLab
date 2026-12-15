@@ -2,6 +2,8 @@ import { crossrefKayitlari, openAlexKayitlari, type AramaFiltresi, type AramaKay
 import { crossrefKullaniciAjani, openAlexAdresiniTanimla } from "../pdf-dogrulama/saglayici";
 import { crossrefLisansAdresi, crossrefSayfaAdresi, openAlexSayfaAdresi } from "./havuz";
 import { crossrefLisanslari, type CrossrefLisansKaydi } from "../pdf-dogrulama/adaylar";
+import { guvenliIndir } from "../guvenli-indir";
+import { arsivKaydiCoz, type ArsivLisansKaniti, type ArsivSorgusu } from "../pdf-dogrulama/arsiv-lisansi";
 
 /*
   DİZİN SAYFASI GETİRİCİ (Faz 1C). Next'e dokunmaz: uç nokta ve ölçüm
@@ -67,5 +69,37 @@ export function lisansGetirici(temelAjan: string, olcum?: SayfaOlcumu) {
     } finally {
       if (olcum) olcum.ms.push(Date.now() - bas);
     }
+  };
+}
+
+/*
+  KURUMSAL ARŞİV OAI-PMH İSTEĞİ (Faz 1D §6). Adresler dizin kaydından
+  türetilir (kullanıcıdan değil) ama yine de PDF indirmeleriyle AYNI
+  güvenli indirme katmanından geçer (iç ağ, yönlendirme, boyut sınırı:
+  lib/guvenli-indir.ts). Bir kayıt için en çok iki adres (DSpace 6 ve 7
+  yolu); ilk çözülebilen yanıt kullanılır. Ulaşılamazsa null: aday
+  değişmez (kanıtsız kalır, havuzda düşer).
+*/
+export const ARSIV_UST_SURE_MS = 6_000;
+const ARSIV_EN_FAZLA_BAYT = 512 * 1024;
+
+export function arsivLisansGetirici(olcum?: SayfaOlcumu) {
+  return async (sorgu: ArsivSorgusu, sinyal: AbortSignal): Promise<ArsivLisansKaniti | null> => {
+    for (const adres of sorgu.adresler) {
+      if (sinyal.aborted) return null;
+      const bas = Date.now();
+      if (olcum) olcum.istek++;
+      try {
+        const r = await guvenliIndir(adres, ARSIV_EN_FAZLA_BAYT, { sinyal, sureMs: ARSIV_UST_SURE_MS });
+        if (olcum) olcum.bayt += r.bayt.length;
+        const k = arsivKaydiCoz(new TextDecoder().decode(r.bayt), sorgu);
+        if (k) return k;
+      } catch {
+        if (olcum) olcum.hata++;
+      } finally {
+        if (olcum) olcum.ms.push(Date.now() - bas);
+      }
+    }
+    return null;
   };
 }

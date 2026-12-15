@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, useTransition, type ReactNode } from "reac
 import { BadgeCheck, BookOpenCheck, Check, FileText, Loader2, Plus, Search, SlidersHorizontal, X } from "lucide-react";
 import { aramaKaydiniEkle } from "@/app/actions/literatur-arama";
 import type { DogrulanmisSonuc } from "@/lib/dogrulanmis-arama/akis";
-import { durumSatiri } from "@/lib/dogrulanmis-arama/istemci-durumu";
+import { durumSatiri, METIN } from "@/lib/dogrulanmis-arama/istemci-durumu";
 import { showToast } from "../_components/toast-events";
 import PanelDrawer from "../_components/panel-drawer";
 import LisansBildirimi from "../_components/lisans-bildirimi";
@@ -75,18 +75,34 @@ export default function LiteraturBulucu({
   const [eklenenKimlik, setEklenenKimlik] = useState<string | null>(null);
   const [filtreAcik, setFiltreAcik] = useState(false);
   const [acikPdf, setAcikPdf] = useState<DogrulanmisSonuc | null>(null);
-  const { durum, ara: akisiBaslat, iptalEt } = useDogrulanmisArama(anahtar("dogrulanmis"));
+  /*
+    Telefonda görüntüleyici kompakt kipte (Faz 1D §9): çekmecenin iç boşluğuyla
+    araç çubuğu 390 px'te iki satıra sarıyor, PDF'e kalan yükseklik azalıyordu.
+    Eskiden geçici PDF hep tam araç çubuğuyla açılıyordu. Kip bir PROP olduğu
+    için ölçü JS'te (Kaynaklar panelindeki desenin aynısı, kaynak-paneli.tsx);
+    ikincil araçlar "Daha fazla" menüsünde ADLARIYLA kalır.
+  */
+  const [dar, setDar] = useState(false);
+  useEffect(() => {
+    const sorgu = window.matchMedia("(max-width: 600px)");
+    const uygula = () => setDar(sorgu.matches);
+    uygula();
+    sorgu.addEventListener("change", uygula);
+    return () => sorgu.removeEventListener("change", uygula);
+  }, []);
+  const { durum, ara: akisiBaslat, dahaFazla, iptalEt } = useDogrulanmisArama(anahtar("dogrulanmis"));
   const suruyor = durum.evre === "araniyor";
 
+  const filtre = () => ({
+    sorgu: sorgu.trim(),
+    yilDan: yilDan ? Number(yilDan) : null,
+    yilaKadar: yilaKadar ? Number(yilaKadar) : null,
+    // Tarama günlüğü seçili çalışmaya bağlanır; danışman da görür.
+    projectId: projeId || null,
+  });
   const ara = () => {
     if (sorgu.trim().length < 3) return;
-    void akisiBaslat({
-      sorgu: sorgu.trim(),
-      yilDan: yilDan ? Number(yilDan) : null,
-      yilaKadar: yilaKadar ? Number(yilaKadar) : null,
-      // Tarama günlüğü seçili çalışmaya bağlanır; danışman da görür.
-      projectId: projeId || null,
-    });
+    void akisiBaslat(filtre());
   };
 
   /*
@@ -240,6 +256,14 @@ export default function LiteraturBulucu({
           ))}
         </ul>
       )}
+      {/* Faz 1D §4: kontrollü devam — sunucu önerdiyse; her basış yeni bir arama hakkı kullanır. */}
+      {durum.evre === "bitti" && durum.sonrakiSayfa != null ? (
+        <div className="dogrulanmis-devam">
+          <button type="button" className="projects-filter-button button-compact" data-daha-fazla="" onClick={() => void dahaFazla(filtre())}>
+            <Search size={14} aria-hidden="true" /> {t(METIN.dahaFazla)}
+          </button>
+        </div>
+      ) : null}
     </>
   );
 
@@ -267,8 +291,9 @@ export default function LiteraturBulucu({
             pdfId={acikPdf.geciciPdfId}
             kaynakAdresi={`/api/gecici-pdf/${acikPdf.geciciPdfId}`}
             onSecim={() => undefined}
+            kompakt={dar}
           />
-          <LisansBildirimi bildirim={acikPdf.lisans} yazarlar={acikPdf.yazarlar} ozgunKaynak={acikPdf.ozgunKaynak} yayinSurumu={acikPdf.yayinSurumu} />
+          <LisansBildirimi acilir bildirim={acikPdf.lisans} yazarlar={acikPdf.yazarlar} ozgunKaynak={acikPdf.ozgunKaynak} yayinSurumu={acikPdf.yayinSurumu} />
         </div>
       ) : null}
     </PanelDrawer>

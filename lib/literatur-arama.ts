@@ -76,6 +76,12 @@ export interface AramaKaydi {
   pdfAdaylari?: PdfAdayi[];
   /** En iyi açık erişim konumunun lisansı (OpenAlex kısaltması ya da Crossref lisans adresi). */
   lisans?: string | null;
+  /**
+   * Özet (Faz 1D): yalnızca doğrulanmış aramada istenir ve yalnızca konu
+   * uyumu için kullanılır (lib/dogrulanmis-arama/konu-uyumu.ts). İstemciye
+   * gönderilmez, künyeye yazılmaz.
+   */
+  ozet?: string | null;
   /** En iyi açık erişim konumunun yayın sürümü. */
   surum?: YayinSurumu | null;
   /**
@@ -226,7 +232,24 @@ export function openAlexKayitlari(govde: unknown): AramaKaydi[] {
   });
 }
 
-function openAlexZenginlestirme(kayit: Record<string, unknown>): Pick<AramaKaydi, "openAlexId" | "acilisSayfasi" | "pdfAdaylari" | "lisans" | "surum"> {
+/*
+  OpenAlex özeti "ters dizin" olarak verir ({ sözcük: [konumlar] }).
+  Konu uyumu için sözcük SIRASI önemli ("mental health" art arda), bu
+  yüzden konumlara göre yeniden kurulur. Üst sınır 600 sözcük: konu
+  uyumuna yeter, bozuk/çok büyük bir dizin belleği şişirmesin.
+*/
+export function openAlexOzeti(dizin: unknown): string | null {
+  if (!dizin || typeof dizin !== "object" || Array.isArray(dizin)) return null;
+  const sira: string[] = [];
+  for (const [sozcuk, konumlar] of Object.entries(dizin as Record<string, unknown>)) {
+    if (!Array.isArray(konumlar)) continue;
+    for (const k of konumlar) if (Number.isInteger(k) && k >= 0 && k < 600) sira[k as number] = sozcuk;
+  }
+  const metin = sira.filter(Boolean).join(" ").trim();
+  return metin || null;
+}
+
+function openAlexZenginlestirme(kayit: Record<string, unknown>): Pick<AramaKaydi, "openAlexId" | "acilisSayfasi" | "pdfAdaylari" | "lisans" | "surum" | "ozet"> {
   const enIyi = (kayit.best_oa_location ?? null) as { landing_page_url?: unknown; license?: unknown; version?: unknown } | null;
   const birincil = (kayit.primary_location ?? null) as { landing_page_url?: unknown } | null;
   const metin = (d: unknown) => (typeof d === "string" && d.trim() ? d.trim() : null);
@@ -236,6 +259,7 @@ function openAlexZenginlestirme(kayit: Record<string, unknown>): Pick<AramaKaydi
     acilisSayfasi: metin(birincil?.landing_page_url) ?? metin(enIyi?.landing_page_url),
     pdfAdaylari: openAlexPdfAdaylari(kayit),
     lisans: metin(enIyi?.license),
+    ozet: openAlexOzeti(kayit.abstract_inverted_index),
     surum: surum === "publishedVersion" || surum === "acceptedVersion" || surum === "submittedVersion" ? surum : null,
   };
 }
@@ -322,6 +346,8 @@ export function crossrefKayitlari(govde: unknown): AramaKaydi[] {
         soyadlar: kisiler.map((k) => k.family ?? k.name ?? (k.given ? soyadi(k.given) : "")).filter(Boolean),
         soyadKaynagi: "crossref" as const,
         crossrefLisanslari: crossrefLisanslari(kayit),
+        // JATS etiketli özet; yalnızca konu uyumu için düz metin (doğrulanmış arama ister).
+        ozet: typeof kayit.abstract === "string" ? htmlVarliklariniCoz(kayit.abstract.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim().slice(0, 4000) || null : null,
         // Crossref'in "URL"i DOI çözücüsüdür; açılış sayfası OpenAlex kopyasından gelir.
         acilisSayfasi: null,
         pdfAdaylari: crossrefPdfAdaylari(kayit),
@@ -411,6 +437,7 @@ export function kayitlariBirlestir(listeler: AramaKaydi[][], sinir = EN_FAZLA_SO
       onceki.crossrefLisanslari = onceki.crossrefLisanslari ?? kayit.crossrefLisanslari;
       onceki.acilisSayfasi = onceki.acilisSayfasi ?? kayit.acilisSayfasi ?? null;
       onceki.lisans = onceki.lisans ?? kayit.lisans ?? null;
+      onceki.ozet = onceki.ozet ?? kayit.ozet ?? null;
       onceki.surum = onceki.surum ?? kayit.surum ?? null;
       // Yapılandırılmış ad yalnızca Crossref'te var; OpenAlex kopyası önce geldiyse oradan alınır.
       onceki.kunyeYazarlari = onceki.kunyeYazarlari ?? kayit.kunyeYazarlari;

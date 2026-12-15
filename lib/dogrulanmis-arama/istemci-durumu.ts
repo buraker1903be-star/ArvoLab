@@ -28,11 +28,23 @@ export type AramaDurumu = {
   /** Sunucunun verdiği, kullanıcıya gösterilebilir hata metni (kota sayısı gibi). */
   hataMetni: Metin | null;
   eksikDizin: string[];
+  /** Faz 1D: kontrollü devam için sunucunun önerdiği sayfa (yoksa null, düğme görünmez). */
+  sonrakiSayfa: number | null;
 };
 
-export const bosDurum = (nesil = 0): AramaDurumu => ({ nesil, evre: "bos", sonuclar: [], incelenen: 0, neden: null, hata: null, hataMetni: null, eksikDizin: [] });
+export const bosDurum = (nesil = 0): AramaDurumu => ({ nesil, evre: "bos", sonuclar: [], incelenen: 0, neden: null, hata: null, hataMetni: null, eksikDizin: [], sonrakiSayfa: null });
 
 export const aramaBasladi = (nesil: number): AramaDurumu => ({ ...bosDurum(nesil), evre: "araniyor" });
+
+/**
+ * "Daha fazla doğrulanmış kaynak": önceki sonuçlar KORUNUR, yeni nesil
+ * açılır (eski nesle ait geç bir olay yine uygulanmaz). Yalnızca bitmiş ve
+ * devam önerilmiş bir aramadan başlatılabilir.
+ */
+export function devamBasladi(durum: AramaDurumu, nesil: number): AramaDurumu {
+  if (durum.evre !== "bitti" || durum.sonrakiSayfa == null) return durum;
+  return { ...durum, nesil, evre: "araniyor", neden: null, hata: null, hataMetni: null, sonrakiSayfa: null };
+}
 
 /** Bir akış olayını uygular; başka nesle ait olay durumu DEĞİŞTİRMEZ. */
 export function olayUygula(durum: AramaDurumu, nesil: number, olay: AramaOlayi): AramaDurumu {
@@ -45,7 +57,7 @@ export function olayUygula(durum: AramaDurumu, nesil: number, olay: AramaOlayi):
     case "durum":
       return { ...durum, incelenen: olay.incelenen };
     case "bitti":
-      return { ...durum, evre: olay.neden === "iptal" ? "iptal" : "bitti", neden: olay.neden, incelenen: olay.incelenen, eksikDizin: olay.eksikDizin };
+      return { ...durum, evre: olay.neden === "iptal" ? "iptal" : "bitti", neden: olay.neden, incelenen: olay.incelenen, eksikDizin: olay.eksikDizin, sonrakiSayfa: olay.neden === "iptal" ? null : olay.sonrakiSayfa ?? null };
     case "hata":
       return { ...durum, evre: "hata", hata: olay.kod };
   }
@@ -75,6 +87,8 @@ export const METIN = {
   iptal: { tr: "Arama iptal edildi.", en: "The search was cancelled." },
   // Bizim tarafımızdaki arıza (geçici PDF kaydedilemedi): sağlayıcı hatasıyla ve "sonuç yok"la karışmaz.
   depoHatasi: { tr: "Doğrulanan PDF'ler şu anda kaydedilemiyor. Lütfen tekrar deneyin.", en: "Verified PDFs can't be saved right now. Please try again." },
+  // Faz 1D: kontrollü devam. Her basış yeni bir arama sayılır (saatlik hak).
+  dahaFazla: { tr: "Daha fazla doğrulanmış kaynak ara", en: "Search for more verified sources" },
 } as const;
 
 export type DurumSatiri = { metin: Metin; ton: "neutral" | "danger" | "info"; surdu: boolean };

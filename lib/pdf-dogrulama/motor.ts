@@ -5,6 +5,7 @@ import type { SureButcesi } from "./butce";
 import { ayristirmaKarari, baytDenetimi, PDF_EN_FAZLA_BAYT } from "./butunluk";
 import { kimlikDogrula, type KimlikSonucu } from "./kimlik";
 import { kullanimHakki, type KullanimHakki } from "./lisans";
+import { belgeLisansKarari } from "./belge-lisansi";
 import { adresEngelAnahtari, alanAdi, retryAfterMs, SinirHatasi, type AlanSinirlayici } from "./sinir";
 import { baskinSinif, type AdayDenemesi, type Kanit, type SonucSinifi } from "./sonuc";
 
@@ -42,7 +43,7 @@ import { baskinSinif, type AdayDenemesi, type Kanit, type SonucSinifi } from "./
 */
 
 /** Doğrulama hükmünün hangi motor sürümüyle verildiği (DB'deki hükümle birlikte saklanır). */
-export const MOTOR_SURUMU = "1c";
+export const MOTOR_SURUMU = "1d";
 
 export type IndirFn = typeof guvenliIndir;
 export type AyristirFn = (bayt: Uint8Array, s: AyristirmaSecenegi) => Promise<AyristirmaSonucu>;
@@ -266,9 +267,17 @@ export async function pdfDogrula(g: DogrulamaGirdisi): Promise<DogrulamaSonucu> 
       denemeler.push({ ...ortak, sha256: bayt.sha256, ayristirmaMs: a.ms, sinif: "kullanim_hakki_dogrulanamadi", neden: `lisans_${hak.karar}`, kanitlar: [...tumKanit, hakKaniti] });
       continue;
     }
+    // Faz 1D: PDF'in KENDİ lisans beyanı dizinin sözüyle çelişiyorsa dağıtılmaz (belge-lisansi.ts; yalnızca sıkılaştırır).
+    const belge = belgeLisansKarari([...a.ilkSayfalar, ...a.sonSayfalar].map((s) => s.text), hak.sinif);
+    const belgeKaniti: Kanit = { ad: "belge_lisansi", sonuc: belge.durum === "celiski" ? "kaldi" : belge.durum === "uyumlu" ? "gecti" : "bilgi", ayrinti: belge.bulunan.length ? `${belge.durum}: ${belge.bulunan.join(",")}` : "beyan yok" };
+    if (belge.durum === "celiski") {
+      kimlikOzeti ??= { sha256: bayt.sha256, sayfaSayisi: a.sayfaSayisi, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
+      denemeler.push({ ...ortak, sha256: bayt.sha256, ayristirmaMs: a.ms, sinif: "kullanim_hakki_dogrulanamadi", neden: "lisans_belge_celiskisi", kanitlar: [...tumKanit, hakKaniti, belgeKaniti] });
+      continue;
+    }
     dosya = { bayt: indirilen.bayt, sha256: bayt.sha256, sayfaSayisi: a.sayfaSayisi, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
     kimlikOzeti ??= { sha256: bayt.sha256, sayfaSayisi: a.sayfaSayisi, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
-    denemeler.push({ ...ortak, sha256: bayt.sha256, ayristirmaMs: a.ms, sinif: "dogrulandi", neden: kimlik.neden, kanitlar: [...tumKanit, hakKaniti] });
+    denemeler.push({ ...ortak, sha256: bayt.sha256, ayristirmaMs: a.ms, sinif: "dogrulandi", neden: kimlik.neden, kanitlar: [...tumKanit, hakKaniti, belgeKaniti] });
     break;
   }
   return { sinif: dosya ? "dogrulandi" : baskinSinif(denemeler), denemeler, dosya, kimlikOzeti, olcum, beklenmeyen };

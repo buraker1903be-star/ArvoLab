@@ -123,6 +123,14 @@ function ortamDenetimi() {
 const nextConfig: NextConfig = {
   ...(ONIZLEME
     ? {
+        /*
+          Şifre korumalı önizleme (Faz 1D §13): Caddy, örn. lab.….sslip.io →
+          127.0.0.1:3150. Next 16 geliştirme sunucusu başka kökenden gelen
+          geliştirme isteklerini (HMR, _next varlıkları) engelliyor; eskiden
+          önizleme yalnızca 127.0.0.1'den açıldığı için gerekmiyordu. Kök adı
+          ortamdan gelir, kodda sabit alan adı yok; yalnızca önizleme dalında.
+        */
+        ...(process.env.ARVOLAB_ONIZLEME_KOKEN ? { allowedDevOrigins: [process.env.ARVOLAB_ONIZLEME_KOKEN] } : {}),
         turbopack: {
           resolveAlias: {
             "@/lib/supabase/server": "./scripts/onizleme/server.ts",
