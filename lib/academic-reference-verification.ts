@@ -12,6 +12,8 @@ export interface AcademicMatch {
   venue: string | null;
   url: string;
   citedByCount: number | null;
+  /** Yalnızca OpenAlex eşleşmesinde: "https://openalex.org/W…" (DOI'siz PDF araması için, Faz 1C). */
+  openAlexId?: string | null;
   confidence: number;
 }
 
@@ -309,6 +311,8 @@ async function searchOpenAlex(reference: ParsedReference): Promise<AcademicMatch
         ? primaryLocation.landing_page_url
         : openAlexId,
       citedByCount: typeof item.cited_by_count === "number" ? item.cited_by_count : null,
+      // Adres yayıncı sayfası olabilir; DOI'siz PDF araması kimliği buradan alır (Faz 1C).
+      openAlexId: openAlexId || null,
       confidence: scoreCandidate(reference, title, year),
     }];
   });
@@ -599,4 +603,21 @@ export function pdfSatirinaDoi(sonuc: Pick<ReferenceVerification, "status" | "be
   const bulunan = doiKimligi(sonuc.bestMatch.doi);
   if (sonuc.istenenDoi) return bulunan === sonuc.istenenDoi ? sonuc.bestMatch.doi : null;
   return sonuc.status === "verified" ? sonuc.bestMatch.doi : null;
+}
+
+/**
+ * DOI'siz künyenin OpenAlex kimliği (Verified Sources, Faz 1C, C20/B11).
+ * Yalnızca DOĞRULANMIŞ (verified) ve DOI'si olmayan OpenAlex eşleşmesinde;
+ * olası eşleşme başka bir eser olabilir, onun PDF'i bu künyeye bağlanmaz.
+ * Sunucu ayrıca OpenAlex kaydının künyeye uyduğunu kendisi sınar
+ * (lib/pdf-dogrulama/doisiz.ts → kunyeEserUyumu); burası yalnızca aday.
+ * Eskiden DOI'siz künye PDF aramasına hiç giremiyordu.
+ */
+export function pdfSatirinaOpenAlexId(
+  sonuc: Pick<ReferenceVerification, "status" | "bestMatch" | "istenenDoi"> | null | undefined,
+): string | null {
+  const m = sonuc?.bestMatch;
+  if (!m || m.doi || sonuc.istenenDoi || sonuc.status !== "verified" || m.provider !== "openalex") return null;
+  const eslesme = /^(?:https?:\/\/openalex\.org\/)?(W\d{1,12})$/i.exec(String(m.openAlexId ?? "").trim());
+  return eslesme ? eslesme[1].toUpperCase() : null;
 }

@@ -16,6 +16,8 @@
 
 import { formatAuthors } from "./doi";
 import { htmlVarliklariniCoz } from "./html-varlik";
+import { adaylariBirlestir, crossrefLisanslari, crossrefPdfAdaylari, openAlexPdfAdaylari, soyadi, type CrossrefLisansKaydi, type PdfAdayi, type YayinSurumu } from "./pdf-dogrulama/adaylar";
+import { crossrefKullaniciAjani, openAlexAdresiniTanimla } from "./pdf-dogrulama/saglayici";
 
 export type AramaSaglayici = "openalex" | "crossref";
 
@@ -40,9 +42,48 @@ export interface AramaKaydi {
   url: string;
   atifSayisi: number | null;
   acikErisim: boolean;
-  /** Açık erişimli tam metnin adresi (varsa) */
+  /**
+   * Açık erişimli tam metnin adresi (varsa). DİKKAT: çoğu zaman PDF değil,
+   * açılış sayfası (OpenAlex oa_url). Ekrandaki "Tam metin" bağlantısı
+   * bunu kullanıyor; PDF için `pdfAdaylari`na bakın.
+   */
   acikErisimUrl: string | null;
   saglayici: AramaSaglayici;
+  /*
+    VERIFIED SOURCES ZENGİNLEŞTİRMESİ (Faz 1B, 15.12.2026). Birbirinden
+    AYRI alanlar: yayıncı/arşiv açılış sayfası ile doğrudan PDF adayları
+    aynı alana yazılmaz (eskiden tek `acikErisimUrl` vardı ve ekrandaki
+    adreslerin yalnızca 16/55'i gerçek PDF'ti, Faz 1A ölçümü). Lisans ve
+    sürüm adayın KENDİ konumundan (eserin değil). Arayüz bu fazda bunları
+    göstermiyor; sonraki faz doğrulanmış sonuç süzgecini bunlarla kuracak.
+  */
+  /** OpenAlex yayın kimliği ("https://openalex.org/W…"). */
+  openAlexId?: string | null;
+  /**
+   * Doğrulama motorunun PDF'te arayacağı yazar soyadları (Faz 1C). Crossref
+   * given/family verdiyse family; OpenAlex'te ad tahmini (adaylar.ts →
+   * soyadi). Birleştirmede yapılandırılmış olan (Crossref) yeğlenir.
+   */
+  soyadlar?: string[];
+  soyadKaynagi?: AramaSaglayici;
+  /** Crossref kaydının lisansları (tdm/ambargo hariç); OpenAlex konumunun lisans sürümünü tamamlamak için (Faz 1C). */
+  crossrefLisanslari?: CrossrefLisansKaydi[];
+  /** crossrefLisanslari DOI ile AYRICA sorulduysa o DOI (doğrulanmış arama, havuz.ts). */
+  crossrefLisansDoi?: string;
+  /** Yayıncı ya da arşiv açılış sayfası (PDF değil). */
+  acilisSayfasi?: string | null;
+  /** Sıralı doğrudan PDF adayları (en çok 5), sağlayıcısı, lisansı ve sürümüyle. */
+  pdfAdaylari?: PdfAdayi[];
+  /** En iyi açık erişim konumunun lisansı (OpenAlex kısaltması ya da Crossref lisans adresi). */
+  lisans?: string | null;
+  /**
+   * Özet (Faz 1D): yalnızca doğrulanmış aramada istenir ve yalnızca konu
+   * uyumu için kullanılır (lib/dogrulanmis-arama/konu-uyumu.ts). İstemciye
+   * gönderilmez, künyeye yazılmaz.
+   */
+  ozet?: string | null;
+  /** En iyi açık erişim konumunun yayın sürümü. */
+  surum?: YayinSurumu | null;
   /**
    * Birleştirmeden ÖNCE her dizinin kendi verdiği künye (20.11.2026,
    * lib/arama-kunye-kontrolu.ts). Birleştirme alanları karıştırıyor (yıl
@@ -183,9 +224,44 @@ export function openAlexKayitlari(govde: unknown): AramaKaydi[] {
             ? konum.pdf_url
             : null,
         saglayici: "openalex" as const,
+        soyadlar: yazarlar.map(soyadi).filter(Boolean),
+        soyadKaynagi: "openalex" as const,
+        ...openAlexZenginlestirme(kayit),
       },
     ];
   });
+}
+
+/*
+  OpenAlex özeti "ters dizin" olarak verir ({ sözcük: [konumlar] }).
+  Konu uyumu için sözcük SIRASI önemli ("mental health" art arda), bu
+  yüzden konumlara göre yeniden kurulur. Üst sınır 600 sözcük: konu
+  uyumuna yeter, bozuk/çok büyük bir dizin belleği şişirmesin.
+*/
+export function openAlexOzeti(dizin: unknown): string | null {
+  if (!dizin || typeof dizin !== "object" || Array.isArray(dizin)) return null;
+  const sira: string[] = [];
+  for (const [sozcuk, konumlar] of Object.entries(dizin as Record<string, unknown>)) {
+    if (!Array.isArray(konumlar)) continue;
+    for (const k of konumlar) if (Number.isInteger(k) && k >= 0 && k < 600) sira[k as number] = sozcuk;
+  }
+  const metin = sira.filter(Boolean).join(" ").trim();
+  return metin || null;
+}
+
+function openAlexZenginlestirme(kayit: Record<string, unknown>): Pick<AramaKaydi, "openAlexId" | "acilisSayfasi" | "pdfAdaylari" | "lisans" | "surum" | "ozet"> {
+  const enIyi = (kayit.best_oa_location ?? null) as { landing_page_url?: unknown; license?: unknown; version?: unknown } | null;
+  const birincil = (kayit.primary_location ?? null) as { landing_page_url?: unknown } | null;
+  const metin = (d: unknown) => (typeof d === "string" && d.trim() ? d.trim() : null);
+  const surum = metin(enIyi?.version);
+  return {
+    openAlexId: metin(kayit.id),
+    acilisSayfasi: metin(birincil?.landing_page_url) ?? metin(enIyi?.landing_page_url),
+    pdfAdaylari: openAlexPdfAdaylari(kayit),
+    lisans: metin(enIyi?.license),
+    ozet: openAlexOzeti(kayit.abstract_inverted_index),
+    surum: surum === "publishedVersion" || surum === "acceptedVersion" || surum === "submittedVersion" ? surum : null,
+  };
 }
 
 // ---------- Crossref ----------
@@ -196,7 +272,8 @@ export function crossrefAdresi(filtre: AramaFiltresi): string {
   url.searchParams.set("rows", String(SAYFA_BOYU));
   url.searchParams.set(
     "select",
-    "DOI,title,author,issued,published-print,published-online,container-title,URL,type,is-referenced-by-count",
+    // license ve link: Verified Sources PDF adayları ve lisansı için (Faz 1B).
+    "DOI,title,author,issued,published-print,published-online,container-title,URL,type,is-referenced-by-count,license,link",
   );
   const suzgecler: string[] = [];
   const dan = yilSinirla(filtre.yilDan);
@@ -266,6 +343,16 @@ export function crossrefKayitlari(govde: unknown): AramaKaydi[] {
         acikErisim: false,
         acikErisimUrl: null,
         saglayici: "crossref" as const,
+        soyadlar: kisiler.map((k) => k.family ?? k.name ?? (k.given ? soyadi(k.given) : "")).filter(Boolean),
+        soyadKaynagi: "crossref" as const,
+        crossrefLisanslari: crossrefLisanslari(kayit),
+        // JATS etiketli özet; yalnızca konu uyumu için düz metin (doğrulanmış arama ister).
+        ozet: typeof kayit.abstract === "string" ? htmlVarliklariniCoz(kayit.abstract.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim().slice(0, 4000) || null : null,
+        // Crossref'in "URL"i DOI çözücüsüdür; açılış sayfası OpenAlex kopyasından gelir.
+        acilisSayfasi: null,
+        pdfAdaylari: crossrefPdfAdaylari(kayit),
+        lisans: crossrefPdfAdaylari(kayit)[0]?.lisans ?? null,
+        surum: null,
       },
     ];
   });
@@ -322,6 +409,13 @@ export function kayitlariBirlestir(listeler: AramaKaydi[][], sinir = EN_FAZLA_SO
       listede AYNI KAYNAK İKİ KEZ, ve "Listenizde" işareti yalnızca
       birine düştüğü için kullanıcı ikisini de ekleyebiliyordu.
     */
+    /*
+      Farklı DOI'li aynı başlık (bildiri ve dergi sürümü) burada BİLEREK
+      birleşir: künye kontrolü bunu "başka bir sürümü" uyarısıyla gösteriyor
+      (lib/arama-kunye-kontrolu.ts). Doğrulanmış arama böyle bir kaydın
+      ÖTEKİ DOI'ye ait PDF adaylarını kullanmaz (lib/dogrulanmis-arama/havuz.ts
+      → kayitAdaylari).
+    */
     const onceki =
       (kayit.doi ? doiIle.get(kayit.doi) : undefined)
       ?? (baslikAnahtari ? baslikIle.get(baslikAnahtari) : undefined);
@@ -336,8 +430,24 @@ export function kayitlariBirlestir(listeler: AramaKaydi[][], sinir = EN_FAZLA_SO
         onceki.acikErisimUrl = kayit.acikErisimUrl;
       }
       if (onceki.yazarlar.length === 0) onceki.yazarlar = kayit.yazarlar;
+      // PDF adayları iki dizinden, öncelik sırasıyla (OpenAlex konumları önce; lib/pdf-dogrulama/adaylar.ts).
+      const tumAday = [...(onceki.pdfAdaylari ?? []), ...(kayit.pdfAdaylari ?? [])];
+      onceki.pdfAdaylari = adaylariBirlestir(tumAday.filter((a) => a.saglayici === "openalex"), tumAday.filter((a) => a.saglayici === "crossref"));
+      onceki.openAlexId = onceki.openAlexId ?? kayit.openAlexId ?? null;
+      onceki.crossrefLisanslari = onceki.crossrefLisanslari ?? kayit.crossrefLisanslari;
+      onceki.acilisSayfasi = onceki.acilisSayfasi ?? kayit.acilisSayfasi ?? null;
+      onceki.lisans = onceki.lisans ?? kayit.lisans ?? null;
+      onceki.ozet = onceki.ozet ?? kayit.ozet ?? null;
+      onceki.surum = onceki.surum ?? kayit.surum ?? null;
       // Yapılandırılmış ad yalnızca Crossref'te var; OpenAlex kopyası önce geldiyse oradan alınır.
       onceki.kunyeYazarlari = onceki.kunyeYazarlari ?? kayit.kunyeYazarlari;
+      if (kayit.soyadKaynagi === "crossref" && kayit.soyadlar?.length) {
+        onceki.soyadlar = kayit.soyadlar;
+        onceki.soyadKaynagi = "crossref";
+      } else if (!onceki.soyadlar?.length) {
+        onceki.soyadlar = kayit.soyadlar;
+        onceki.soyadKaynagi = kayit.soyadKaynagi;
+      }
       /*
         YIL UZLAŞTIRILIYOR. Eskiden birleştirmede yıla hiç dokunulmuyordu
         ve hangi kopya önce geldiyse onun yılı kalıyordu. Crossref'in
@@ -375,7 +485,7 @@ const varsayilanGetirici: Getirici = async (adres) => {
     headers: {
       Accept: "application/json",
       // Dizinler kendilerini tanıtan istemcilere daha yüksek kota veriyor.
-      "User-Agent": "ArvoLab/1.0 (https://lab.arvo-os.com; literatur-arama)",
+      "User-Agent": crossrefKullaniciAjani("ArvoLab/1.0 (https://lab.arvo-os.com; literatur-arama)"),
     },
     signal: AbortSignal.timeout(9000),
     cache: "no-store",
@@ -399,7 +509,8 @@ export interface AramaSonucu {
  */
 export async function literaturAra(filtre: AramaFiltresi, getir: Getirici = varsayilanGetirici): Promise<AramaSonucu> {
   const istekler: { saglayici: AramaSaglayici; is: Promise<AramaKaydi[]> }[] = [
-    { saglayici: "openalex", is: getir(openAlexAdresi(filtre)).then(openAlexKayitlari) },
+    // api_key/mailto yalnızca ortamda tanımlıysa (lib/pdf-dogrulama/saglayici.ts).
+    { saglayici: "openalex", is: getir(openAlexAdresiniTanimla(openAlexAdresi(filtre))).then(openAlexKayitlari) },
     { saglayici: "crossref", is: getir(crossrefAdresi(filtre)).then(crossrefKayitlari) },
   ];
   const sonuclar = await Promise.allSettled(istekler.map((istek) => istek.is));

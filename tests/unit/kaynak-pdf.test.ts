@@ -87,17 +87,17 @@ test("bir künyenin birden çok adayında en ağır neden sayılır (bizim sorun
 
 test("sorunlar partiler boyunca toplanır; eksik alan sıfır sayılır", () => {
   const t = sorunlariTopla(sorunlariTopla(bosIndirmeSorunlari(), { erisim: 2 }), { beklenmeyen: 1, erisim: 1 });
-  assert.deepEqual(t, { erisim: 3, pdf_degil: 0, depo: 0, beklenmeyen: 1 });
+  assert.deepEqual(t, { erisim: 3, pdf_degil: 0, kimlik: 0, lisans: 0, depo: 0, beklenmeyen: 1 });
   assert.deepEqual(sorunlariTopla(t, undefined), t);
 });
 
 test("bildirim: sorun yoksa hiçbiri; bizim sorunumuz 'error', karşı tarafınki 'info'; başarı asla bildirilmez", () => {
   assert.deepEqual(indirmeSorunuBildirimleri(bosIndirmeSorunlari()), []);
-  const yalnizKarsi = indirmeSorunuBildirimleri({ erisim: 2, pdf_degil: 1, depo: 0, beklenmeyen: 0 });
+  const yalnizKarsi = indirmeSorunuBildirimleri({ erisim: 2, pdf_degil: 1, kimlik: 0, lisans: 0, depo: 0, beklenmeyen: 0 });
   assert.deepEqual(yalnizKarsi.map((b) => b.tur), ["info"]);
   assert.match(yalnizKarsi[0].metin.tr, /^3 kaynağın PDF'i otomatik indirilemedi/);
   assert.match(yalnizKarsi[0].metin.tr, /Kaynağa git/);
-  const ikisi = indirmeSorunuBildirimleri({ erisim: 1, pdf_degil: 0, depo: 1, beklenmeyen: 2 });
+  const ikisi = indirmeSorunuBildirimleri({ erisim: 1, pdf_degil: 0, kimlik: 0, lisans: 0, depo: 1, beklenmeyen: 2 });
   assert.deepEqual(ikisi.map((b) => b.tur), ["error", "info"]);
   assert.match(ikisi[0].metin.tr, /^3 kaynağın PDF'i bizim tarafımızdaki bir sorun/);
   assert.match(ikisi[0].metin.en, /^The PDF for 3 sources/);

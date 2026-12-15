@@ -1,68 +1,44 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useTransition, type ReactNode } from "react";
-import { BookOpenCheck, Check, ExternalLink, FileText, Plus, Search, SlidersHorizontal, Undo2, Unlock, X } from "lucide-react";
-import { aramaKaydiniEkle, literaturAramasiYap, okumayaAl, type AramaYaniti } from "@/app/actions/literatur-arama";
-import { bagimsizDizin, KontrolKuyrugu, kontrolAnahtari, servisHatasi, type KontrolGirdisi, type KunyeKontrolSonucu } from "@/lib/arama-kunye-kontrolu";
-import { deleteLiteratureSource } from "@/app/actions/literature";
-import { kaynakPdfleriniBul, pdfKaynaginiBagla } from "@/app/actions/kaynak-pdf";
-import { aramaKunyesi, pdfAramaDurumu, type MakalePdfDurumu } from "@/lib/makale-pdf-durumu";
+import dynamic from "next/dynamic";
+import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { BadgeCheck, BookOpenCheck, Check, FileText, Loader2, Plus, Search, SlidersHorizontal, X } from "lucide-react";
+import { aramaKaydiniEkle } from "@/app/actions/literatur-arama";
+import type { DogrulanmisSonuc } from "@/lib/dogrulanmis-arama/akis";
+import { durumSatiri, METIN } from "@/lib/dogrulanmis-arama/istemci-durumu";
 import { showToast } from "../_components/toast-events";
+import PanelDrawer from "../_components/panel-drawer";
+import LisansBildirimi from "../_components/lisans-bildirimi";
 import { useCeviri } from "@/app/_components/dil-saglayici";
 import { useOturumDurumu } from "@/app/_components/oturum-durumu";
+import { useDogrulanmisArama } from "./dogrulanmis-arama-kancasi";
+
+const PdfGoruntuleyici = dynamic(() => import("../editor/[id]/write/pdf-goruntuleyici"), { ssr: false });
 
 type Proje = { id: string; title: string };
-type Kayit = NonNullable<AramaYaniti["kayitlar"]>[number];
-type AramaKaydi = Kayit;
-
-const DIZIN_ADI: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref" };
 
 /*
-  OTOMATİK KÜNYE KONTROLÜ (20.11.2026, lib/arama-kunye-kontrolu.ts).
-  Sonuçlar BEKLETİLMEDEN gösterilir; her sonucun künyesi arkada, en çok
-  üç eşzamanlı istekle, görünürlerden başlayarak öteki dizine sorulur ve
-  rozet geldikçe güncellenir. Öğrencinin ayrıca kaynakça denetimi
-  çalıştırması gerekmez.
+  ZORUNLU PDF'Lİ AKADEMİK KAYNAK ARAMASI (Verified Sources, Faz 1C, 15.12.2026).
 
-  Önbellek sayfa ömrü boyunca bu modülde (sunucuda da ayrıca var): aynı
-  yayın başka bir aramada çıkınca yeniden sorulmaz. Geçici sonuç (servis
-  arızası) önbelleğe girmez.
+  Normal arama sonucu YALNIZCA: gerçek yayın, doğrulanmış künye, erişilebilir
+  ve bütünlüğü doğrulanmış tam metin PDF, doğrulanmış kimlik, uygun kullanım
+  ve saklama hakkı, sunucunun verdiği hüküm ve kullanıcının güvenli
+  erişebildiği PDF. Bunların hepsi SUNUCUDA sınanır
+  (app/api/dogrulanmis-arama); istemci yalnızca gelen sonucu çizer, süzgeç
+  yoktur. PDF'siz kaynak gösteren bir mod ya da filtre YOK (ürün kararı).
+  Kaynakların elle eklenmesi ve mevcut kayıtlar bu kuraldan etkilenmez.
 
-  Eski aramanın yanıtı yeni listeyi DEĞİŞTİRMEZ: sonuç içerik anahtarına
-  (kontrolAnahtari) yazılır ve yalnızca o anahtar GÜNCEL listede varsa
-  ekrana uygulanır — yani yalnızca aynı içerikli kayda. Eski aramanın
-  bekleyen istekleri yeni aramada atılır.
-*/
-const KUNYE_ONBELLEGI = new Map<string, KunyeKontrolSonucu>();
-const ES_ZAMANLI_KONTROL = 3;
-/*
-  Uç nokta (app/api/kunye-kontrol), sunucu işlemi değil: Next sunucu
-  işlemlerini sırayla gönderiyor; kontroller hem gerçekte tek tek gidiyor
-  hem de "Listeme ekle"yi ve yeni aramayı arkalarında bekletiyordu.
-*/
-async function kunyeSor(girdi: KontrolGirdisi, sinyal: AbortSignal): Promise<KunyeKontrolSonucu> {
-  const yanit = await fetch("/api/kunye-kontrol", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(girdi), signal: sinyal });
-  return (await yanit.json()) as KunyeKontrolSonucu;
-}
-const kontrolGirdisi = (k: AramaKaydi): KontrolGirdisi => ({
-  baslik: k.baslik,
-  yazarlar: k.yazarlar,
-  kunyeYazarlari: k.kunyeYazarlari,
-  yil: k.yil,
-  dergi: k.dergi,
-  doi: k.doi,
-  saglayici: k.saglayici,
-  ham: k.ham,
-});
+  Eskiden (M7, 20.11.2026) her dizin sonucu gösteriliyor, PDF "PDF'yi oku"
+  ile sonradan aranıyordu; öğrenci çoğu sonuçta "Açık erişim PDF
+  bulunamadı" ya da "PDF'e ulaşılamadı" görüyordu. Künye rozeti
+  (/api/kunye-kontrol) de bu yüzden vardı; doğrulanmış sonuçta künyeyi
+  PDF'in kimlik denetimi zaten dizin kaydına karşı yapıyor.
 
-/*
-  Literatür bulucu: kaynakları GERÇEK dizinlerde arar (OpenAlex + Crossref).
-
-  Asistan kaynak önermiyor — uydurma künye üretmemesi için buna izin yok
-  (lib/ai/literatur-taramasi.ts). Ama öğrencinin de dizin dizin gezip elle
-  künye kopyalaması gerekmiyordu: asistanın kurduğu arama dizesi burada tek
-  tıkla çalışıyor, sonuçlar DOI'siyle geliyor ve "Listeme ekle" ile kayda
-  dönüşüyor. Strateji modelin, kaynaklar dizinin.
+  "PDF'i Aç" kaynağı EKLEMEZ: geçici (24 saat, yalnızca sahibine açık)
+  PDF'i mevcut PDF.js görüntüleyicide açar; çalışma seçili olması
+  gerekmez. "Kaynağa Ekle" mevcut güvenli yoldur (aramaKaydiniEkle);
+  künye istemciden değil, kullanıcının geçici satırından okunur. PDF'in
+  çalışmaya taşınması bu fazda YOK (Faz 1E).
 */
 export default function LiteraturBulucu({
   projeler,
@@ -72,7 +48,6 @@ export default function LiteraturBulucu({
   gomulu = false,
   aramaYaninda,
   durumAnahtari = null,
-  onPdfOku,
 }: {
   projeler: Proje[];
   secilenCalisma?: string | null;
@@ -89,84 +64,50 @@ export default function LiteraturBulucu({
    * başka bir çalışma sayfasına gidip gelen öğrenci aramasını kaybetmesin.
    */
   durumAnahtari?: string | null;
-  /**
-   * Verilirse her sonuçta "PDF'yi oku" çıkar (yazım ekranı): PDF bulununca
-   * çekmece bu kimlikle açılır. Verilmezse (Kaynaklar sayfası) yalnızca
-   * "Tam metin / Kaynağa git" bağlantısı kalır.
-   */
-  onPdfOku?: (pdfId: string) => void;
 }) {
   const t = useCeviri();
   const anahtar = (ek: string) => (durumAnahtari ? `${durumAnahtari}.${ek}` : null);
   const [yilDan, setYilDan] = useOturumDurumu(anahtar("yilDan"), "");
   const [yilaKadar, setYilaKadar] = useOturumDurumu(anahtar("yilaKadar"), "");
-  const [acikErisim, setAcikErisim] = useOturumDurumu(anahtar("acikErisim"), false);
   const [projeId, setProjeId] = useState(secilenCalisma ?? "");
-  const [yanit, setYanit] = useOturumDurumu<AramaYaniti | null>(anahtar("yanit"), null);
-  const [eklenen, setEklenen] = useState<Set<string>>(new Set());
-  const [aranıyor, aramayaBasla] = useTransition();
+  const [eklenen, setEklenen] = useOturumDurumu<Record<string, true>>(anahtar("eklenen"), {});
+  const [ekleniyor, eklemeyeBasla] = useTransition();
   const [eklenenKimlik, setEklenenKimlik] = useState<string | null>(null);
-  /*
-    SADE ARAMA (M7, 20.11.2026): tek alan + Ara; yıl, açık erişim ve
-    çalışma seçimi "Filtreler"in altında ve varsayılan KAPALI. Etkin
-    süzgeçler çip olarak görünür, ×'le kalkar. Eskiden beş alan aynı anda
-    açıktı; dar sol panelde arama düğmesi ekranın altına itiliyordu.
-  */
   const [filtreAcik, setFiltreAcik] = useState(false);
+  const [acikPdf, setAcikPdf] = useState<DogrulanmisSonuc | null>(null);
   /*
-    Sonuç başına PDF durumu (lib/makale-pdf-durumu.ts) ve Geri al bilgisi.
-    Sonuçlar gibi oturumda saklanır: çekmece açılıp kapanınca sol panel
-    yeniden çiziliyor ve yerel durum sıfırlanıyordu — öğrenci az önce
-    eklediği kaydın "Geri al"ını kaybediyordu.
+    Telefonda görüntüleyici kompakt kipte (Faz 1D §9): çekmecenin iç boşluğuyla
+    araç çubuğu 390 px'te iki satıra sarıyor, PDF'e kalan yükseklik azalıyordu.
+    Eskiden geçici PDF hep tam araç çubuğuyla açılıyordu. Kip bir PROP olduğu
+    için ölçü JS'te (Kaynaklar panelindeki desenin aynısı, kaynak-paneli.tsx);
+    ikincil araçlar "Daha fazla" menüsünde ADLARIYLA kalır.
   */
-  const [pdfDurumu, setPdfDurumu] = useOturumDurumu<Record<string, { durum: MakalePdfDurumu; adres?: string | null; pdfId?: string | null }>>(anahtar("pdfDurumu"), {});
-  const [okumaya, setOkumaya] = useOturumDurumu<Record<string, { kaynakId: string; yeni: boolean }>>(anahtar("okumaya"), {});
-  const [kunye, setKunye, kunyeYuklendi] = useOturumDurumu<Record<string, KunyeKontrolSonucu>>(anahtar("kunye"), {});
-  const girdiler = useRef(new Map<string, KontrolGirdisi>());
-  const guncelAnahtarlar = useRef(new Set<string>());
-  const kuyrukRef = useRef<KontrolKuyrugu<KunyeKontrolSonucu> | null>(null);
-  const iptaller = useRef(new Map<string, AbortController>());
-  const kuyruk = useCallback(() => {
-    if (!kuyrukRef.current) {
-      kuyrukRef.current = new KontrolKuyrugu<KunyeKontrolSonucu>(
-        ES_ZAMANLI_KONTROL,
-        (a) => {
-          const g = girdiler.current.get(a)!;
-          const iptal = new AbortController();
-          iptaller.current.set(a, iptal);
-          return kunyeSor(g, iptal.signal).finally(() => iptaller.current.delete(a));
-        },
-        (_nesil, a, sonuc) => {
-          // İstek hiç sunucuya ulaşmadıysa (ağ kopuk) bu da servis arızası: "yanlış kaynak" değil.
-          const s = sonuc ?? servisHatasi(bagimsizDizin(girdiler.current.get(a)?.saglayici ?? "openalex"));
-          if (!s.gecici) KUNYE_ONBELLEGI.set(a, s);
-          if (guncelAnahtarlar.current.has(a)) setKunye((o) => ({ ...o, [a]: s }));
-        },
-      );
-    }
-    return kuyrukRef.current;
-  }, [setKunye]);
+  const [dar, setDar] = useState(false);
+  useEffect(() => {
+    const sorgu = window.matchMedia("(max-width: 600px)");
+    const uygula = () => setDar(sorgu.matches);
+    uygula();
+    sorgu.addEventListener("change", uygula);
+    return () => sorgu.removeEventListener("change", uygula);
+  }, []);
+  const { durum, ara: akisiBaslat, dahaFazla, iptalEt } = useDogrulanmisArama(anahtar("dogrulanmis"));
+  const suruyor = durum.evre === "araniyor";
 
+  const filtre = () => ({
+    sorgu: sorgu.trim(),
+    yilDan: yilDan ? Number(yilDan) : null,
+    yilaKadar: yilaKadar ? Number(yilaKadar) : null,
+    // Tarama günlüğü seçili çalışmaya bağlanır; danışman da görür.
+    projectId: projeId || null,
+  });
   const ara = () => {
-    aramayaBasla(async () => {
-      setYanit(null);
-      setYanit(
-        await literaturAramasiYap({
-          sorgu,
-          yilDan: yilDan ? Number(yilDan) : null,
-          yilaKadar: yilaKadar ? Number(yilaKadar) : null,
-          yalnizcaAcikErisim: acikErisim,
-          // Tarama günlüğü seçili çalışmaya bağlanır; danışman da görür.
-          projectId: projeId || null,
-        })
-      );
-    });
+    if (sorgu.trim().length < 3) return;
+    void akisiBaslat(filtre());
   };
 
   /*
     Süzgeç değişince (arama yapılmışsa) yeniden aranır, 600 ms bekletilerek:
-    yıl kutusuna "2015" yazarken dört ayrı istek gitmesin. Sorgu metni
-    tuş başına aranmaz; onun için Ara/Enter.
+    yıl kutusuna "2015" yazarken dört ayrı arama başlamasın.
   */
   const ilkCizim = useRef(true);
   useEffect(() => {
@@ -174,79 +115,18 @@ export default function LiteraturBulucu({
       ilkCizim.current = false;
       return;
     }
-    if (!yanit || sorgu.trim().length < 3) return;
+    if (durum.evre === "bos" || sorgu.trim().length < 3) return;
     const zamanlayici = setTimeout(ara, 600);
     return () => clearTimeout(zamanlayici);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- yalnızca süzgeçler tetikler; sorgu Ara ile
-  }, [yilDan, yilaKadar, acikErisim]);
+  }, [yilDan, yilaKadar]);
 
-  const pdfiOku = async (sonucKaydi: Kayit) => {
-    if (!onPdfOku) return;
-    const kayit = kontrollu(sonucKaydi);
-    if (!projeId) {
-      showToast("error", t({ tr: "Önce bir çalışma seçin; PDF çalışmanın kaynaklarına eklenir.", en: "Pick a work first; the PDF is added to that work's sources." }));
-      return;
-    }
-    setPdfDurumu((o) => ({ ...o, [kayit.kimlik]: { durum: "araniyor" } }));
-    try {
-      const alim = await okumayaAl({ baslik: kayit.baslik, yazarlar: kayit.yazarlar, kunyeYazarlari: kayit.kunyeYazarlari, yil: kayit.yil, tur: kayit.tur, dergi: kayit.dergi, doi: kayit.doi, url: kayit.url, projectId: projeId });
-      if ("error" in alim) {
-        setPdfDurumu((o) => ({ ...o, [kayit.kimlik]: { durum: "servis_hatasi" } }));
-        showToast("error", alim.error);
-        return;
-      }
-      setOkumaya((o) => ({ ...o, [kayit.kimlik]: alim }));
-      setEklenen((o) => new Set(o).add(kayit.kimlik));
-      let pdfId = alim.hazirPdfId;
-      let durum: MakalePdfDurumu = pdfId ? "bulundu" : "araniyor";
-      let adres: string | null = null;
-      if (!pdfId) {
-        const sonuc = await kaynakPdfleriniBul(projeId, [{ kunye: aramaKunyesi(kayit), doi: kayit.doi }]).catch(() => null);
-        ({ durum, pdfId, adres } = pdfAramaDurumu(sonuc));
-        if (pdfId) await pdfKaynaginiBagla({ projectId: projeId, pdfId, kaynakId: alim.kaynakId }).catch(() => undefined);
-      }
-      setPdfDurumu((o) => ({ ...o, [kayit.kimlik]: { durum, adres, pdfId } }));
-      if (pdfId) onPdfOku(pdfId);
-    } catch {
-      setPdfDurumu((o) => ({ ...o, [kayit.kimlik]: { durum: "servis_hatasi" } }));
-    }
-  };
-
-  const okumayiGeriAl = async (kayit: Kayit) => {
-    const alim = okumaya[kayit.kimlik];
-    // Yalnızca bu oturumda YENİ eklenen kayıt silinir; önceden var olana dokunulmaz.
-    if (!alim?.yeni) return;
-    const sonuc = await deleteLiteratureSource(alim.kaynakId);
-    if (sonuc?.error) {
-      showToast("error", sonuc.error);
-      return;
-    }
-    setOkumaya((o) => {
-      const yeni = { ...o };
-      delete yeni[kayit.kimlik];
-      return yeni;
-    });
-    setEklenen((o) => {
-      const yeni = new Set(o);
-      yeni.delete(kayit.kimlik);
-      return yeni;
-    });
-    showToast("success", t({ tr: "Kaynak çalışmadan kaldırıldı.", en: "Source removed from the work." }));
-  };
-
-  const ekle = (sonucKaydi: Kayit) => {
-    const kayit = kontrollu(sonucKaydi);
-    setEklenenKimlik(kayit.kimlik);
-    aramayaBasla(async () => {
+  const ekle = (s: DogrulanmisSonuc) => {
+    setEklenenKimlik(s.yayinKimligi);
+    eklemeyeBasla(async () => {
       const sonuc = await aramaKaydiniEkle({
-        baslik: kayit.baslik,
-        yazarlar: kayit.yazarlar,
-        kunyeYazarlari: kayit.kunyeYazarlari,
-        yil: kayit.yil,
-        tur: kayit.tur,
-        dergi: kayit.dergi,
-        doi: kayit.doi,
-        url: kayit.url,
+        baslik: s.baslik,
+        geciciPdfId: s.geciciPdfId,
         projectId: projeId || null,
       });
       setEklenenKimlik(null);
@@ -254,78 +134,18 @@ export default function LiteraturBulucu({
         showToast("error", sonuc.error);
         return;
       }
-      setEklenen((onceki) => new Set(onceki).add(kayit.kimlik));
+      setEklenen((o) => ({ ...o, [s.yayinKimligi]: true }));
       showToast("success", t({ tr: "Kaynak listenize eklendi.", en: "Added to your sources." }));
     });
   };
-
-  const kayitlar = yanit?.kayitlar ?? [];
-  const kayitAnahtari = (k: Kayit) => kontrolAnahtari(kontrolGirdisi(k));
-  const listeImzasi = kayitlar.map((k) => k.kimlik).join("|");
-
-  /* Yeni sonuç listesi: önbellektekiler hemen, geri kalanlar sıraya (liste sırası = önce görünenler). */
-  useEffect(() => {
-    if (!kunyeYuklendi) return;
-    const anahtarlar = kayitlar.map(kayitAnahtari);
-    guncelAnahtarlar.current = new Set(anahtarlar);
-    // Eski aramanın uçuştaki istekleri iptal edilir: yeni listeye ait olmayan cevap beklenmez.
-    for (const [a, iptal] of iptaller.current) if (!guncelAnahtarlar.current.has(a)) iptal.abort();
-    kayitlar.forEach((k, i) => girdiler.current.set(anahtarlar[i], kontrolGirdisi(k)));
-    const hazir: Record<string, KunyeKontrolSonucu> = {};
-    const sor: string[] = [];
-    for (const a of anahtarlar) {
-      const onceki = kunye[a];
-      const onbellek = KUNYE_ONBELLEGI.get(a);
-      if (onceki && !onceki.gecici) continue;
-      if (onbellek) hazir[a] = onbellek;
-      else sor.push(a);
-    }
-    // Oturumdan dönen geçici (arıza) sonuçlar yeniden denenir; o sırada "Kontrol ediliyor" görünür.
-    setKunye((o) => {
-      const y = { ...o, ...hazir };
-      for (const a of sor) delete y[a];
-      return y;
-    });
-    kuyruk().yeniArama(sor);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- liste değişince bir kez; kunye her sonuçta değişir
-  }, [listeImzasi, kunyeYuklendi]);
-
-  /* Görünür sonuçlar sıranın başına: uzun listede ekranın altındakiler bekler. */
-  const listeRef = useRef<HTMLUListElement | null>(null);
-  useEffect(() => {
-    const kok = listeRef.current;
-    if (!kok || typeof IntersectionObserver === "undefined") return;
-    const gozlem = new IntersectionObserver((girisler) => {
-      const gorunen = girisler.filter((g) => g.isIntersecting).map((g) => (g.target as HTMLElement).dataset.kunyeAnahtari).filter((a): a is string => Boolean(a));
-      if (gorunen.length) kuyruk().one(gorunen);
-    });
-    kok.querySelectorAll<HTMLElement>("[data-kunye-anahtari]").forEach((el) => gozlem.observe(el));
-    return () => gozlem.disconnect();
-  }, [listeImzasi, kuyruk]);
-
-  /*
-    Ekleme ve PDF araması KONTROL EDİLMİŞ bilgiyle: öteki dizinin teyit
-    ettiği eksikler (DOI, yıl, dergi) yalnızca başlık ve ilk yazar tutmuş,
-    hiçbir alan farklı değilken doldurulur (tamamlama). Kontrol sürüyorsa
-    ekleme beklemez, sonucun kendi bilgisiyle yapılır.
-  */
-  const kontrollu = (k: Kayit): Kayit => {
-    const tm = kunye[kayitAnahtari(k)]?.tamamlama;
-    if (!tm) return k;
-    return { ...k, doi: k.doi ?? tm.doi ?? null, yil: tm.yil ?? k.yil, dergi: k.dergi ?? tm.dergi ?? null };
-  };
-
-  /* Şerit için sayımlar; listenin kendisi zaten hesaplanmış durumda. */
-  const acikErisimSayisi = kayitlar.filter((kayit) => kayit.acikErisim).length;
-  const listedekiSayisi = kayitlar.filter((kayit) => kayit.listede || eklenen.has(kayit.kimlik)).length;
 
   const secilenProje = projeler.find((p) => p.id === projeId);
   const cipler: { ad: string; kaldir: () => void }[] = [
     ...(yilDan ? [{ ad: t({ tr: `${yilDan} ve sonrası`, en: `${yilDan} or later` }), kaldir: () => setYilDan("") }] : []),
     ...(yilaKadar ? [{ ad: t({ tr: `${yilaKadar} ve öncesi`, en: `${yilaKadar} or earlier` }), kaldir: () => setYilaKadar("") }] : []),
-    ...(acikErisim ? [{ ad: t({ tr: "Yalnızca açık erişim", en: "Open access only" }), kaldir: () => setAcikErisim(false) }] : []),
     ...(!gomulu && secilenProje ? [{ ad: secilenProje.title, kaldir: () => setProjeId("") }] : []),
   ];
+
   const formBlok = (
     <>
       <div className="makale-arama-satiri">
@@ -340,14 +160,14 @@ export default function LiteraturBulucu({
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
-                if (sorgu.trim().length >= 3) ara();
+                ara();
               }
             }}
           />
         </label>
-        <button type="button" className="projects-primary-button" disabled={aranıyor || sorgu.trim().length < 3} onClick={ara}>
+        <button type="button" className="projects-primary-button" disabled={sorgu.trim().length < 3} onClick={ara}>
           <Search size={16} aria-hidden="true" />
-          {aranıyor ? t({ tr: "Aranıyor…", en: "Searching…" }) : t({ tr: "Ara", en: "Search" })}
+          {t({ tr: "Ara", en: "Search" })}
         </button>
         <button type="button" className="projects-filter-button" aria-expanded={filtreAcik} aria-controls="makale-filtreler" onClick={() => setFiltreAcik((a) => !a)}>
           <SlidersHorizontal size={16} aria-hidden="true" />
@@ -387,155 +207,120 @@ export default function LiteraturBulucu({
               </select>
             </label>
           )}
-          <label className="secim-satiri">
-            <input type="checkbox" checked={acikErisim} onChange={(e) => setAcikErisim(e.target.checked)} />
-            <span>{t({ tr: "Yalnızca açık erişim (tam metni okuyabildikleriniz)", en: "Open access only (full text you can read)" })}</span>
-          </label>
         </div>
       )}
       {aramaYaninda ? <div className="project-form-actions mt-sm">{aramaYaninda}</div> : null}
     </>
   );
+
+  const satir = durumSatiri(durum);
+  const eksikDizinNotu =
+    durum.evre === "bitti" && durum.eksikDizin.length > 0 && durum.sonuclar.length > 0
+      ? t({
+          tr: "Akademik veri sağlayıcılarından biri bu aramada yanıt vermedi; liste eksik olabilir.",
+          en: "One of the academic data providers didn't respond for this search; the list may be incomplete.",
+        })
+      : null;
+
   const sonucBlok = (
     <>
-      {yanit?.hata && (
-        <p className="asistan-uyari" data-tone="danger" role="alert">
-          {yanit.hata}
-        </p>
-      )}
-
-      {yanit?.ulasilamayan && yanit.ulasilamayan.length > 0 && (
-        // Yarım listeyi sessizce göstermek, öğrenciye "literatürde bu kadar var" dedirtir.
-        <p className="asistan-uyari" data-tone="neutral">
-          {t({
-            tr: `${yanit.ulasilamayan.map((dizin) => DIZIN_ADI[dizin] ?? dizin).join(" ve ")} şu anda cevap vermedi; liste eksik olabilir.`,
-            en: `${yanit.ulasilamayan.map((dizin) => DIZIN_ADI[dizin] ?? dizin).join(" and ")} didn't respond right now; the list may be incomplete.`,
-          })}
-        </p>
-      )}
-
-      {yanit?.listeOkunamadi && (
-        <p className="asistan-uyari" data-tone="neutral">
-          {t({
-            tr: "Kaynak listeniz şu anda okunamadı; \"listemde\" işaretleri bu aramada gösterilmiyor. Eklemeden önce listenize bakın.",
-            en: "Your sources couldn't be loaded right now, so \"in your list\" markers aren't shown for this search. Check your list before adding.",
-          })}
-        </p>
-      )}
-
-      {yanit && !yanit.hata && kayitlar.length === 0 && (
-        <p className="asistan-uyari" data-tone="neutral">
-          {t({
-            tr: "Bu aramada sonuç çıkmadı. Daha genel bir ifade deneyin ya da yıl aralığını genişletin.",
-            en: "No results for this search. Try a more general phrase or widen the year range.",
-          })}
-        </p>
-      )}
-
-      {kayitlar.length > 0 && (
-        /*
-          Özet şeridi, Kaynakça Doğrulama ekranındaki chip-row ile aynı:
-          iki ekran aynı işi yapıyor (dizinden kayıt getiriyor) ve aynı
-          dili konuşmalı. Sayıyı yazmak ayrıca bir şey söylüyor — liste
-          20'de kesiliyor, "20 kayıt" görmek bunun sınır olduğunu sezdirir.
-        */
-        <div className="chip-row mt-sm">
-          <strong className="chip">{t({ tr: `${kayitlar.length} kayıt`, en: `${kayitlar.length} ${kayitlar.length === 1 ? "record" : "records"}` })}</strong>
-          {acikErisimSayisi > 0 && (
-            <span className="chip" data-tone="success">{t({ tr: `${acikErisimSayisi} açık erişim`, en: `${acikErisimSayisi} open access` })}</span>
-          )}
-          {listedekiSayisi > 0 && (
-            <span className="chip" data-tone="info">{t({ tr: `${listedekiSayisi} listenizde`, en: `${listedekiSayisi} in your list` })}</span>
-          )}
+      {satir || suruyor ? (
+        <div className="dogrulanmis-durum" role="status" aria-live="polite" data-arama-evresi={durum.evre}>
+          {satir ? (
+            <p className="asistan-uyari" data-tone={satir.ton}>
+              {satir.surdu ? <Loader2 size={14} aria-hidden="true" className="spin" /> : null} {t(satir.metin)}
+            </p>
+          ) : null}
+          {suruyor ? (
+            <button type="button" className="projects-filter-button button-compact" onClick={iptalEt}>
+              <X size={14} aria-hidden="true" /> {t({ tr: "İptal", en: "Cancel" })}
+            </button>
+          ) : null}
         </div>
-      )}
+      ) : null}
+      {eksikDizinNotu ? (
+        <p className="asistan-uyari" data-tone="neutral">{eksikDizinNotu}</p>
+      ) : null}
 
-      {kayitlar.length > 0 && (
-        <ul className="bulgu-listesi" ref={listeRef}>
-          {kayitlar.map((kayit) => {
-            const listede = kayit.listede || eklenen.has(kayit.kimlik);
-            const kAnahtar = kayitAnahtari(kayit);
-            return (
-              <li className="bulgu-satiri" key={kayit.kimlik} data-kunye-anahtari={kAnahtar}>
-                <div className="bulgu-govde">
-                  <strong>{kayit.baslik}</strong>
-                  <p className="muted text-sm">
-                    {kayit.yazarlar.slice(0, 3).join(", ") || t({ tr: "Yazar bilgisi yok", en: "No author information" })}
-                    {kayit.yazarlar.length > 3 ? t({ tr: " vd.", en: " et al." }) : ""}
-                    {kayit.yil ? ` · ${kayit.yil}` : ""}
-                    {kayit.dergi ? ` · ${kayit.dergi}` : ""}
-                    {` · ${DIZIN_ADI[kayit.saglayici] ?? kayit.saglayici}`}
-                  </p>
-                  {/* Künye rozeti her sonuçta: kontrol otomatik başlıyor. */}
-                  <div className="pill-row">
-                    <KunyeRozeti sonuc={kunye[kAnahtar] ?? KUNYE_ONBELLEGI.get(kAnahtar) ?? null} />
-                    {kayit.acikErisim && (
-                      <span className="status-pill" data-tone="success">
-                        <Unlock size={12} aria-hidden="true" /> {t({ tr: "Açık erişim", en: "Open access" })}
-                      </span>
-                    )}
-                    {typeof kayit.atifSayisi === "number" && (
-                      <span className="status-pill" data-tone="neutral">{t({ tr: `${kayit.atifSayisi} atıf`, en: `${kayit.atifSayisi} ${kayit.atifSayisi === 1 ? "citation" : "citations"}` })}</span>
-                    )}
-                  </div>
-                  <KunyeNedeni sonuc={kunye[kAnahtar] ?? KUNYE_ONBELLEGI.get(kAnahtar) ?? null} />
-                </div>
-                <div className="bulgu-eylemler">
-                  {onPdfOku ? <PdfOkuDugmesi durum={pdfDurumu[kayit.kimlik]} onOku={() => void pdfiOku(kayit)} onAc={(id) => onPdfOku(id)} /> : null}
-                  {okumaya[kayit.kimlik]?.yeni ? (
-                    <button type="button" className="projects-filter-button button-compact" onClick={() => void okumayiGeriAl(kayit)}>
-                      <Undo2 size={14} aria-hidden="true" /> {t({ tr: "Geri al", en: "Undo" })}
-                    </button>
-                  ) : null}
-                  <a className="projects-filter-button button-compact" href={pdfDurumu[kayit.kimlik]?.adres ?? kayit.acikErisimUrl ?? kayit.url} target="_blank" rel="noreferrer">
-                    <ExternalLink size={14} aria-hidden="true" />
-                    {kayit.acikErisimUrl ? t({ tr: "Tam metin", en: "Full text" }) : t({ tr: "Kaynağa git", en: "Go to source" })}
-                  </a>
-                  {listede ? (
-                    <span className="status-pill" data-tone="info">
-                      <Check size={12} aria-hidden="true" /> {t({ tr: "Listenizde", en: "In your list" })}
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="projects-primary-button button-compact"
-                      disabled={aranıyor && eklenenKimlik === kayit.kimlik}
-                      onClick={() => ekle(kayit)}
-                    >
-                      <Plus size={14} aria-hidden="true" /> {t({ tr: "Listeme ekle", en: "Add to my list" })}
-                    </button>
-                  )}
-                </div>
-              </li>
-            );
-          })}
+      {durum.sonuclar.length > 0 && (
+        <ul className="bulgu-listesi" data-dogrulanmis-sonuclar="">
+          {durum.sonuclar.map((s) => (
+            <SonucKarti
+              key={s.yayinKimligi}
+              sonuc={s}
+              listede={Boolean(eklenen[s.yayinKimligi])}
+              ekleniyor={ekleniyor && eklenenKimlik === s.yayinKimligi}
+              onAc={() => setAcikPdf(s)}
+              onEkle={() => ekle(s)}
+            />
+          ))}
         </ul>
       )}
+      {/* Faz 1D §4: kontrollü devam — sunucu önerdiyse; her basış yeni bir arama hakkı kullanır. */}
+      {durum.evre === "bitti" && durum.sonrakiSayfa != null ? (
+        <div className="dogrulanmis-devam">
+          <button type="button" className="projects-filter-button button-compact" data-daha-fazla="" onClick={() => void dahaFazla(filtre())}>
+            <Search size={14} aria-hidden="true" /> {t(METIN.dahaFazla)}
+          </button>
+        </div>
+      ) : null}
     </>
+  );
+
+  const onizleme = (
+    <PanelDrawer
+      tetiksiz
+      triggerLabel={t({ tr: "PDF önizlemesi", en: "PDF preview" })}
+      acik={acikPdf !== null}
+      onAcikDegis={(a) => {
+        if (!a) setAcikPdf(null);
+      }}
+      boy="tam"
+      basaridaKapan={false}
+      kicker={t({ tr: "PDF doğrulandı", en: "PDF verified" })}
+      title={acikPdf?.baslik ?? ""}
+      description={t({
+        tr: "Bu PDF 24 saat boyunca yalnızca sizin için saklanır. Açmak kaynağı listenize eklemez.",
+        en: "This PDF is kept for you only, for 24 hours. Opening it doesn't add the source to your list.",
+      })}
+    >
+      {acikPdf ? (
+        <div className="gecici-pdf-onizleme" data-gecici-pdf={acikPdf.geciciPdfId}>
+          <PdfGoruntuleyici
+            key={acikPdf.geciciPdfId}
+            pdfId={acikPdf.geciciPdfId}
+            kaynakAdresi={`/api/gecici-pdf/${acikPdf.geciciPdfId}`}
+            onSecim={() => undefined}
+            kompakt={dar}
+          />
+          <LisansBildirimi acilir bildirim={acikPdf.lisans} yazarlar={acikPdf.yazarlar} ozgunKaynak={acikPdf.ozgunKaynak} yayinSurumu={acikPdf.yayinSurumu} />
+        </div>
+      ) : null}
+    </PanelDrawer>
   );
 
   /*
     PENCEREDE İKİ KART YAN YANA (26.10.2026, kurum sahibinin isteği):
-    solda arama, sağda sonuçlar. Alt alta dururken sonuçlar formun altında
-    kayboluyor, öğrenci her eklemede yukarı aşağı gidiyordu; formun
-    kaydet çubuğu da sonuçların üstüne biniyordu.
+    solda arama, sağda sonuçlar.
   */
   if (gomulu) {
     return (
       <div className="pencere-iki-kart" id="kaynak-bul">
         <section className="pencere-kart">
           <h3 className="pencere-kart-baslik">{t({ tr: "Arama", en: "Search" })}</h3>
-          <p className="hint">{t({ tr: "Gerçek dizinlerde (OpenAlex, Crossref) aranır; beğendiğinizi tek tıkla bu çalışmaya eklersiniz.", en: "Searches real indexes (OpenAlex, Crossref); add the ones you like to this work with one click." })}</p>
+          <p className="hint">
+            {t({
+              tr: "Yalnızca tam metin PDF'i doğrulanmış akademik yayınlar listelenir (OpenAlex, Crossref).",
+              en: "Only academic publications with a verified full-text PDF are listed (OpenAlex, Crossref).",
+            })}
+          </p>
           {formBlok}
         </section>
-        <section className="pencere-kart pencere-sonuc" aria-live="polite">
+        <section className="pencere-kart pencere-sonuc">
           <h3 className="pencere-kart-baslik">{t({ tr: "Sonuçlar", en: "Results" })}</h3>
-          {yanit ? (
-            sonucBlok
-          ) : (
-            <p className="gb-bos">{aranıyor ? t({ tr: "Dizinlerde aranıyor…", en: "Searching the indexes…" }) : t({ tr: "Soldan bir arama yapın; sonuçlar burada listelenir.", en: "Run a search on the left; results will be listed here." })}</p>
-          )}
+          {durum.evre === "bos" ? <p className="gb-bos">{t({ tr: "Soldan bir arama yapın; sonuçlar burada listelenir.", en: "Run a search on the left; results will be listed here." })}</p> : sonucBlok}
         </section>
+        {onizleme}
       </div>
     );
   }
@@ -546,87 +331,98 @@ export default function LiteraturBulucu({
         <h2>{t({ tr: "Kaynak bul", en: "Find sources" })}</h2>
         <p>
           {t({
-            tr: "Araması OpenAlex ve Crossref dizinlerinde yapılır; her sonuç gerçek bir yayına ve mümkün olduğunda DOI'ye dayanır. Beğendiğinizi tek tıkla listenize ekleyin.",
-            en: "Searches run on the OpenAlex and Crossref indexes; every result is based on a real publication and, where possible, a DOI. Add the ones you like to your list with one click.",
+            tr: "OpenAlex ve Crossref dizinlerinde aranır; yalnızca tam metin PDF'i, kimliği ve kullanım hakkı doğrulanmış yayınlar listelenir.",
+            en: "Searches the OpenAlex and Crossref indexes; only publications whose full-text PDF, identity and usage rights are verified are listed.",
           })}
         </p>
       </div>
       {formBlok}
       {sonucBlok}
-      {!yanit && (
+      {durum.evre === "bos" && (
         <p className="muted text-sm mt-sm">
           <BookOpenCheck size={14} aria-hidden="true" /> {t({ tr: "Tarama asistanının kurduğu arama dizelerini de buraya tek tıkla getirebilirsiniz.", en: "You can also bring search strings built by the search assistant here with one click." })}
         </p>
       )}
+      {onizleme}
     </section>
   );
 }
 
 /*
-  "PDF'yi oku" düğmesi beş durumu ayrı gösterir (lib/makale-pdf-durumu.ts).
-  Bulunamadı kalıcıdır (düğme kapanır); servis hatası geçicidir (yeniden
-  denenebilir). İndirme yalnızca öğrenci isteyince, yalnızca bu kayıt için.
+  Sonuç kartı (§11): başlık, yazarlar, yıl, dergi, DOI (VARSA; DOI'siz
+  yayın DOI'liymiş gibi gösterilmez), "PDF doğrulandı", sayfa sayısı,
+  lisans, "PDF'i Aç" ve "Kaynağa Ekle". Yayıncı bağlantısı yalnızca künye
+  bilgisi olarak (DOI ya da yayın sayfası); "PDF'i ara", "PDF bulunamadı"
+  gibi durumlar burada yok: kart yalnızca doğrulanmış sonuç için çizilir.
 */
-function PdfOkuDugmesi({ durum, onOku, onAc }: { durum?: { durum: MakalePdfDurumu; pdfId?: string | null }; onOku: () => void; onAc: (pdfId: string) => void }) {
+function SonucKarti({
+  sonuc,
+  listede,
+  ekleniyor,
+  onAc,
+  onEkle,
+}: {
+  sonuc: DogrulanmisSonuc;
+  listede: boolean;
+  ekleniyor: boolean;
+  onAc: () => void;
+  onEkle: () => void;
+}) {
   const t = useCeviri();
-  const d = durum?.durum ?? "aranmadi";
-  if (d === "bulundu" && durum?.pdfId) {
-    const pdfId = durum.pdfId;
-    return (
-      <button type="button" className="projects-primary-button button-compact" data-pdf-durumu={d} onClick={() => onAc(pdfId)}>
-        <FileText size={14} aria-hidden="true" /> {t({ tr: "PDF'yi aç", en: "Open PDF" })}
-      </button>
-    );
-  }
-  if (d === "bulunamadi") {
-    return (
-      <span className="status-pill" data-tone="neutral" data-pdf-durumu={d}>
-        {t({ tr: "Açık erişim PDF bulunamadı", en: "No open-access PDF found" })}
-      </span>
-    );
-  }
+  const yazarlar = sonuc.yazarlar.slice(0, 3).join(", ");
   return (
-    <button type="button" className="projects-primary-button button-compact" data-pdf-durumu={d} disabled={d === "araniyor"} onClick={onOku}>
-      <FileText size={14} aria-hidden="true" />
-      {d === "araniyor"
-        ? t({ tr: "PDF aranıyor…", en: "Finding PDF…" })
-        : d === "servis_hatasi"
-          ? t({ tr: "PDF'e ulaşılamadı · Tekrar dene", en: "Couldn't reach the PDF · Retry" })
-          : t({ tr: "PDF'yi oku", en: "Read PDF" })}
-    </button>
+    <li className="bulgu-satiri" data-yayin-kimligi={sonuc.yayinKimligi}>
+      <div className="bulgu-govde">
+        <strong>{sonuc.baslik}</strong>
+        <p className="muted text-sm">
+          {yazarlar || t({ tr: "Yazar bilgisi yok", en: "No author information" })}
+          {sonuc.yazarlar.length > 3 ? t({ tr: " vd.", en: " et al." }) : ""}
+          {sonuc.yil ? ` · ${sonuc.yil}` : ""}
+          {sonuc.dergi ? ` · ${sonuc.dergi}` : ""}
+        </p>
+        <p className="muted text-sm">
+          {sonuc.doi ? (
+            <a href={`https://doi.org/${sonuc.doi}`} target="_blank" rel="noreferrer" className="lisans-baglanti">
+              DOI: {sonuc.doi}
+            </a>
+          ) : (
+            <>
+              {t({ tr: "DOI yok", en: "No DOI" })}
+              {sonuc.url ? (
+                <>
+                  {" · "}
+                  <a href={sonuc.url} target="_blank" rel="noreferrer" className="lisans-baglanti">
+                    {t({ tr: "Yayın sayfası", en: "Publication page" })}
+                  </a>
+                </>
+              ) : null}
+            </>
+          )}
+        </p>
+        <div className="pill-row">
+          <span className="status-pill" data-tone="success" data-pdf-dogrulandi="">
+            <BadgeCheck size={12} aria-hidden="true" /> {t({ tr: "PDF doğrulandı", en: "PDF verified" })}
+          </span>
+          <span className="status-pill" data-tone="neutral">
+            {t({ tr: `${sonuc.sayfaSayisi} sayfa`, en: `${sonuc.sayfaSayisi} ${sonuc.sayfaSayisi === 1 ? "page" : "pages"}` })}
+          </span>
+        </div>
+        <LisansBildirimi bildirim={sonuc.lisans} kisa />
+      </div>
+      <div className="bulgu-eylemler">
+        <button type="button" className="projects-primary-button button-compact" onClick={onAc}>
+          <FileText size={14} aria-hidden="true" /> {t({ tr: "PDF'i Aç", en: "Open PDF" })}
+        </button>
+        {listede ? (
+          <span className="status-pill" data-tone="info">
+            <Check size={12} aria-hidden="true" /> {t({ tr: "Listenizde", en: "In your list" })}
+          </span>
+        ) : (
+          <button type="button" className="projects-filter-button button-compact" disabled={ekleniyor} onClick={onEkle}>
+            <Plus size={14} aria-hidden="true" /> {t({ tr: "Kaynağa Ekle", en: "Add to sources" })}
+          </button>
+        )}
+      </div>
+    </li>
   );
 }
-
-/*
-  Künye rozeti: beş durum ayrı (lib/arama-kunye-kontrolu.ts). "Kontrol
-  edilemedi" NÖTR tondadır, tehlike değil: servis arızası ya da dizinde
-  bulunmamak kaynağın yanlış olduğunu göstermez. Rozet yalnızca KÜNYEYİ
-  söyler; PDF ve pasaj ayrı kontroller. Eşleşmede karşılaştırılan dizin
-  yazılır: kullanıcı neyle karşılaştırıldığını görsün.
-*/
-const KUNYE_ETIKETI = {
-  kontrol_ediliyor: { tr: "Künye kontrol ediliyor", en: "Checking reference" },
-  eslesti: { tr: "Künye eşleşti", en: "Reference matched" },
-  eksik: { tr: "Eksik bilgi", en: "Missing information" },
-  belirsiz: { tr: "Belirsiz eşleşme", en: "Uncertain match" },
-  kontrol_edilemedi: { tr: "Kontrol edilemedi", en: "Couldn't check" },
-} as const;
-const KUNYE_TONU = { kontrol_ediliyor: "neutral", eslesti: "success", eksik: "warning", belirsiz: "warning", kontrol_edilemedi: "neutral" } as const;
-
-function KunyeRozeti({ sonuc }: { sonuc: KunyeKontrolSonucu | null }) {
-  const t = useCeviri();
-  const durum = sonuc?.durum ?? "kontrol_ediliyor";
-  return (
-    <span className="status-pill" data-tone={KUNYE_TONU[durum]} data-kunye-durumu={durum} title={sonuc ? t(sonuc.neden) : undefined}>
-      {t(KUNYE_ETIKETI[durum])}
-      {durum === "eslesti" && sonuc ? ` · ${DIZIN_ADI[sonuc.dizin]}` : ""}
-    </span>
-  );
-}
-
-function KunyeNedeni({ sonuc }: { sonuc: KunyeKontrolSonucu | null }) {
-  const t = useCeviri();
-  if (!sonuc || sonuc.durum === "eslesti") return null;
-  return <p className="muted text-sm" data-kunye-nedeni="">{t(sonuc.neden)}</p>;
-}
-

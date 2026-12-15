@@ -95,8 +95,17 @@ export default function PdfGoruntuleyici({
   kaliciPasajlar,
   onSurum,
   kompakt = false,
+  kaynakAdresi,
 }: {
   pdfId: string;
+  /**
+   * Baytların alınacağı uç nokta (Verified Sources, Faz 1C). Verilmezse
+   * çalışmanın PDF'i (/api/kaynak-pdf/…). Doğrulanmış aramanın geçici
+   * PDF'i kendi uç noktasından gelir (/api/gecici-pdf/…): iki yetki modeli
+   * birbirine karışmasın diye görüntüleyici yalnızca adresi değiştirir,
+   * yetki kararı uç noktadadır. Yeni bir görüntüleyici yok.
+   */
+  kaynakAdresi?: string;
   /**
    * Dışarıdan istenen sayfa (ör. asistanın alıntısındaki "PDF s. N"); değişince oraya gidilir.
    * `pasaj` verilirse (atıf kartının "Dayanağa git"i) o sayfada doğrulanmış metin bütünüyle
@@ -204,17 +213,26 @@ export default function PdfGoruntuleyici({
     konumAlRef.current = konumAl;
   }, [konumAl]);
 
-  /* Yükleme: önbelleksiz istek; PDF değişince öncekinin işçi kaynakları bırakılır. */
+  /*
+    Yükleme: önbelleksiz istek; PDF değişince öncekinin işçi kaynakları bırakılır.
+    İPTAL (Faz 1D §9): eskiden temizlikte yalnızca bir bayrak kalkıyordu; süren
+    indirme TAMAMLANIYOR, hatta pdf.js'e ayrıştırılıyordu. React StrictMode'da
+    (geliştirme) efekt iki kez çalıştığı için her PDF iki kez iniyordu; hızlı
+    PDF değiştirmede de eski indirme sürüyordu. Şimdi istek AbortController
+    ile kesilir; gövde okunmadan bırakılır.
+  */
   useEffect(() => {
     let iptal = false;
+    const kesici = new AbortController();
     let yuklenen: PDFDocumentProxy | null = null;
     metinlerRef.current = new Map();
     onSecim(null);
     (async () => {
       try {
-        const yanit = await fetch(`/api/kaynak-pdf/${pdfId}`, { cache: "no-store", credentials: "same-origin" });
+        const yanit = await fetch(kaynakAdresi ?? `/api/kaynak-pdf/${pdfId}`, { cache: "no-store", credentials: "same-origin", signal: kesici.signal });
         if (!yanit.ok) throw new Error(String(yanit.status));
         const veri = new Uint8Array(await yanit.arrayBuffer());
+        if (iptal) return;
         const { pdfjs, isci } = await pdfjsYukle();
         // isEvalSupported:false — PDF içindeki yazı tipi programları eval ile derlenmesin (güvenli varsayılan).
         const gorev = pdfjs.getDocument({ data: veri, isEvalSupported: false, worker: isci });
@@ -254,11 +272,12 @@ export default function PdfGoruntuleyici({
     })();
     return () => {
       iptal = true;
+      kesici.abort();
       if (yuklenen) void yuklenen.destroy();
     };
-    // onSecim üst bileşende kararlı değil; yalnızca PDF değişince yeniden yükle.
+    // onSecim üst bileşende kararlı değil; yalnızca PDF (ya da adresi) değişince yeniden yükle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pdfId]);
+  }, [pdfId, kaynakAdresi]);
 
   /* Cevaptaki "PDF s. N" bağlantısı: her istek kendi anahtarıyla bir kez uygulanır (render sırasında, aynı kalıp). */
   /*

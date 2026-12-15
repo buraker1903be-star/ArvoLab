@@ -230,7 +230,8 @@ describe("PDF araması geçici arızayı 'kayıt yok' yapmaz", () => {
   });
   test("sunucu eylemi kararı saf işlevden alıyor ve 'ertele'de satır yazmıyor", () => {
     const eylem = readFileSync("app/actions/kaynak-pdf.ts", "utf8");
-    assert.match(eylem, /const baslangic = pdfBaslangicKarari\(k\.dogrulama \?\? null, doi\);\s*if \(baslangic === "ertele"\) continue;/);
+    // Faz 1B.1: üçüncü bağımsız değişken DOI'siz yayının OpenAlex kimliği (§8).
+    assert.match(eylem, /const baslangic = pdfBaslangicKarari\(k\.dogrulama \?\? null, doi, openAlexId\);\s*if \(baslangic === "ertele"\) continue;/);
   });
   test("kaynak sohbeti ortak 20 MB sabitini kullanıyor", () => {
     assert.equal(PDF_EN_FAZLA_BAYT, 20 * 1024 * 1024);

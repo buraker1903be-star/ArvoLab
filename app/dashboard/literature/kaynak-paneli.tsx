@@ -31,6 +31,7 @@ import { htmlVarliklariniCoz } from "@/lib/html-varlik";
 import { showToast } from "../_components/toast-events";
 import { useCeviri, useDil } from "@/app/_components/dil-saglayici";
 import type { Metin } from "@/lib/dil";
+import ProjePdfLisansi from "@/app/dashboard/_components/proje-pdf-lisansi";
 
 /*
   KAYNAK PANELİ (22.11.2026, Kaynaklar araştırma alanı).
@@ -273,7 +274,10 @@ export default function KaynakPaneli({
         {sekme === "pdf" ? (
           pdf ? (
             /* Gerçek görüntüleyici; `key` ile PDF değişince sıfırdan kurulur. */
-            <PdfGoruntuleyici key={pdf.id} pdfId={pdf.id} onSecim={() => undefined} kompakt={dar} />
+            <div className="kaynak-panel-pdf">
+              <PdfGoruntuleyici key={pdf.id} pdfId={pdf.id} onSecim={() => undefined} kompakt={dar} />
+              <ProjePdfLisansi pdfId={pdf.id} />
+            </div>
           ) : (
             <div className="kaynak-panel-bos">
               <Paperclip size={20} aria-hidden="true" />

@@ -84,6 +84,12 @@ export function pdfMi(bayt: Uint8Array): boolean {
   erişim konumunun PDF'i, sonra diğer konumların PDF'leri, en son
   oa_url (çoğu zaman PDF'in kendisi değil, açılış sayfası; yine de
   denenir — ilk bayt denetimi HTML'i eler). Tekrarlar atılır.
+
+  KULLANILMIYOR (Verified Sources, Faz 1B, 15.12.2026): otomatik indirme
+  artık lib/pdf-dogrulama/adaylar.ts → openAlexPdfAdaylari kullanıyor.
+  Buradaki `oa_locations` alanı OpenAlex'in güncel yanıtında yok; bu
+  işlev bu yüzden yalnızca best_oa_location ve oa_url'i görüyordu.
+  Testi (tests/unit/kaynak-pdf.test.ts) eski sözleşmeyi belgeliyor.
 */
 export function pdfAdaylari(kayit: unknown): string[] {
   const w = (kayit ?? {}) as Record<string, unknown>;
@@ -123,9 +129,16 @@ export function aranacakMi(durum: DogrulamaDurumu | null | undefined, doi: strin
 */
 export type PdfBaslangici = "ertele" | "kayit_yok" | "bulunamadi" | "ara";
 
-export function pdfBaslangicKarari(durum: DogrulamaDurumu | null | undefined, doi: string | null | undefined): PdfBaslangici {
-  if (durum === "ulasilamadi" && !doi) return "ertele";
+/*
+  Faz 1B.1 (§8): DOI'si olmayan ama OpenAlex kimliği bilinen künye de
+  aranır ("ara"); kimliğin biçimi çağıran tarafta sınanmış olmalı
+  (lib/pdf-dogrulama/doisiz.ts → openAlexKimligi) ve sunucu kaydın künyeye
+  ait olduğunu ayrıca doğrular (kunyeEserUyumu).
+*/
+export function pdfBaslangicKarari(durum: DogrulamaDurumu | null | undefined, doi: string | null | undefined, openAlexId: string | null = null): PdfBaslangici {
+  if (durum === "ulasilamadi" && !doi && !openAlexId) return "ertele";
   if (durum === "not_found") return "kayit_yok";
+  if (!doi && openAlexId) return "ara";
   return aranacakMi(durum, doi) ? "ara" : "bulunamadi";
 }
 
@@ -167,14 +180,23 @@ export function pdfHazirMi(durum: PdfDurumu | null | undefined): boolean {
     - pdf_degil:   sunucu PDF yerine bir sayfa döndürdü (giriş, "erişiminiz yok")
     - depo:        PDF indi ama bizim depomuza yazılamadı
     - beklenmeyen: indirme kodunda beklenmeyen hata (bizim sorunumuz)
+    - kimlik:      PDF indi ama bu künyenin yayını olduğu doğrulanamadı ya da
+                   başka bir yayına ait çıktı; ya da yalnızca özet/bozuk/şifreli
+                   (Verified Sources, Faz 1B, 15.12.2026: eskiden otomatik
+                   indirilen PDF hiçbir kimlik denetiminden geçmeden
+                   kaydediliyordu)
+    - lisans:      PDF bu yayına ait ama kullanım hakkı doğrulanamadı (NC,
+                   other-oa, lisanssız, yayınevine özgü ya da başka sürümün
+                   lisansı). Dosya KAYDEDİLMEZ (ürün sahibi kararı D1, Faz
+                   1B.1; Faz 1B'de bu dosya da kaydediliyordu).
 */
-export type IndirmeSorunu = "erisim" | "pdf_degil" | "depo" | "beklenmeyen";
+export type IndirmeSorunu = "erisim" | "pdf_degil" | "kimlik" | "lisans" | "depo" | "beklenmeyen";
 export type IndirmeSorunlari = Record<IndirmeSorunu, number>;
-export const bosIndirmeSorunlari = (): IndirmeSorunlari => ({ erisim: 0, pdf_degil: 0, depo: 0, beklenmeyen: 0 });
+export const bosIndirmeSorunlari = (): IndirmeSorunlari => ({ erisim: 0, pdf_degil: 0, kimlik: 0, lisans: 0, depo: 0, beklenmeyen: 0 });
 
 /* Bir künyenin birden çok adayı olabilir: en ağır neden sayılır (bizim
    sorunumuz, karşı tarafınkini örtmesin). */
-const SORUN_AGIRLIGI: Record<IndirmeSorunu, number> = { erisim: 1, pdf_degil: 2, depo: 3, beklenmeyen: 4 };
+const SORUN_AGIRLIGI: Record<IndirmeSorunu, number> = { erisim: 1, pdf_degil: 2, kimlik: 2.5, lisans: 2.6, depo: 3, beklenmeyen: 4 };
 export function agirSorun(onceki: IndirmeSorunu | null, yeni: IndirmeSorunu): IndirmeSorunu {
   return onceki && SORUN_AGIRLIGI[onceki] >= SORUN_AGIRLIGI[yeni] ? onceki : yeni;
 }
@@ -183,6 +205,8 @@ export function sorunlariTopla(a: IndirmeSorunlari, b: Partial<IndirmeSorunlari>
   return {
     erisim: a.erisim + (b?.erisim ?? 0),
     pdf_degil: a.pdf_degil + (b?.pdf_degil ?? 0),
+    kimlik: a.kimlik + (b?.kimlik ?? 0),
+    lisans: a.lisans + (b?.lisans ?? 0),
     depo: a.depo + (b?.depo ?? 0),
     beklenmeyen: a.beklenmeyen + (b?.beklenmeyen ?? 0),
   };
@@ -205,6 +229,24 @@ export function indirmeSorunuBildirimleri(s: IndirmeSorunlari): { tur: "error" |
       metin: {
         tr: `${bizim} kaynağın PDF'i bizim tarafımızdaki bir sorun yüzünden kaydedilemedi. Biraz sonra "PDF'leri bul"u yeniden deneyin; sürerse destek ekibine yazın.`,
         en: `The PDF for ${bizim} ${bizim === 1 ? "source" : "sources"} couldn't be saved because of a problem on our side. Try "Find PDFs" again shortly; if it persists, contact support.`,
+      },
+    });
+  }
+  if (s.kimlik) {
+    bildirimler.push({
+      tur: "info",
+      metin: {
+        tr: `${s.kimlik} kaynak için bulunan PDF bu kaynağa ait olduğu doğrulanamadığı için kaydedilmedi (başka bir yayın, yalnızca özet ya da okunamayan dosya). "Kaynağa git" ile açıp doğru PDF'i kendiniz yükleyebilirsiniz.`,
+        en: `For ${s.kimlik} ${s.kimlik === 1 ? "source" : "sources"}, the PDF found wasn't saved because it couldn't be verified as that source (a different publication, an abstract only, or an unreadable file). Open it with "Go to source" and upload the correct PDF yourself.`,
+      },
+    });
+  }
+  if (s.lisans) {
+    bildirimler.push({
+      tur: "info",
+      metin: {
+        tr: `${s.lisans} kaynağın PDF'i bulundu ama açık lisansı ArvoLab'de saklamaya ve göstermeye izin verdiği doğrulanamadığı için kaydedilmedi. "Kaynağa git" ile yayıncının sayfasında okuyabilirsiniz.`,
+        en: `For ${s.lisans} ${s.lisans === 1 ? "source" : "sources"}, a PDF was found but wasn't saved because its license couldn't be verified to allow storing and showing it in ArvoLab. Use "Go to source" to read it on the publisher's page.`,
       },
     });
   }
@@ -304,6 +346,59 @@ export const RAPOR_DOSYASI: Metin = { tr: "Kaynak raporu.txt", en: "Source repor
 
 export type PaketDosyasi = { satir: KaynakPdfSatiri; ad: string | null };
 
+/*
+  ZIP RAPORUNDA LİSANS BİLDİRİMİ (Verified Sources, Faz 1C §14). Yalnızca
+  sunucunun "dogrulandi" hükmü verdiği satırda ve bildirim hükmün kanıtında
+  (dogrulama_kanit.dosya.hak.bildirim) varsa. Hükümsüz (eski, öğrencinin
+  yüklediği) PDF için lisans YAZILMAZ: bilmediğimiz bir hakkı iddia etmeyiz.
+*/
+export type PaketLisansi = {
+  lisansAdi: string;
+  kanonikAdres: string | null;
+  atif: boolean;
+  degistirmeden: boolean;
+  ayniLisanslaUyarlama: boolean;
+  ozgunKaynak: string | null;
+  surum: string | null;
+};
+
+export function paketLisansi(satir: { dogrulama_sinifi?: string | null; dogrulama_kanit?: unknown }): PaketLisansi | null {
+  if (satir.dogrulama_sinifi !== "dogrulandi") return null;
+  const dosya = (satir.dogrulama_kanit as { dosya?: { sonAdres?: unknown; surum?: unknown; hak?: { bildirim?: Record<string, unknown> | null } } } | null)?.dosya;
+  const b = dosya?.hak?.bildirim;
+  if (!b || typeof b.lisansAdi !== "string" || !b.lisansAdi) return null;
+  const kanonik = typeof b.kanonikAdres === "string" && b.kanonikAdres ? b.kanonikAdres : null;
+  // Bildirim zorunlu ama kanonik adres yoksa eksik bildirim yazılmaz (bildirimTamMi ile aynı kural).
+  if (b.lisansBildirimi === true && !kanonik) return null;
+  return {
+    lisansAdi: b.lisansAdi,
+    kanonikAdres: kanonik,
+    atif: b.atif === true,
+    degistirmeden: b.degistirmeden === true,
+    ayniLisanslaUyarlama: b.ayniLisanslaUyarlama === true,
+    ozgunKaynak: typeof dosya?.sonAdres === "string" ? dosya.sonAdres : null,
+    surum: typeof dosya?.surum === "string" ? dosya.surum : null,
+  };
+}
+
+const SURUM_METNI: Record<string, { tr: string; en: string }> = {
+  publishedVersion: { tr: "Yayımlanmış sürüm", en: "Published version" },
+  acceptedVersion: { tr: "Kabul edilmiş makale (hakem sonrası)", en: "Accepted manuscript" },
+  submittedVersion: { tr: "Gönderilen sürüm (ön baskı)", en: "Submitted version (preprint)" },
+};
+
+function lisansSatirlari(l: PaketLisansi, dil: Dil): string[] {
+  const en = dil === "en";
+  const s = [`   ${en ? "License" : "Lisans"}: ${l.lisansAdi}${l.kanonikAdres ? ` (${l.kanonikAdres})` : ""}`];
+  if (l.ozgunKaynak) s.push(`   ${en ? "Original source" : "Özgün kaynak"}: ${l.ozgunKaynak}`);
+  const surum = l.surum ? SURUM_METNI[l.surum] : null;
+  if (surum) s.push(`   ${en ? "Version" : "Sürüm"}: ${en ? surum.en : surum.tr}`);
+  if (l.atif) s.push(en ? "   Attribution: credit the authors and state the license when you use this work." : "   Atıf: eseri kullanırken yazarlarına atıf yapın ve lisansı belirtin.");
+  if (l.degistirmeden) s.push(en ? "   No derivatives: the PDF is included unmodified; do not distribute modified copies." : "   Değiştirmeme: PDF pakete değiştirilmeden kondu; değiştirilmiş kopyası dağıtılamaz.");
+  if (l.ayniLisanslaUyarlama) s.push(en ? "   Share-alike: adaptations must be shared under the same license." : "   Aynı lisansla paylaşım: uyarlamalar aynı lisansla paylaşılmalıdır.");
+  return s;
+}
+
 /** PDF'i olan satırlara ZIP'teki benzersiz adı verir; olmayanlarda ad null. */
 export function paketDosyalari(satirlar: KaynakPdfSatiri[]): PaketDosyasi[] {
   const sirali = [...satirlar].sort((a, b) => a.kunye.localeCompare(b.kunye, "tr"));
@@ -313,9 +408,9 @@ export function paketDosyalari(satirlar: KaynakPdfSatiri[]): PaketDosyasi[] {
   return sirali.map((satir) => ({ satir, ad: adHaritasi.get(satir.id) ?? null }));
 }
 
-export function kaynakRaporu(baslik: string, dosyalar: PaketDosyasi[], tarih: string, dil: Dil = "tr"): string {
+export function kaynakRaporu(baslik: string, dosyalar: PaketDosyasi[], tarih: string, dil: Dil = "tr", lisanslar: ReadonlyMap<string, PaketLisansi> = new Map()): string {
   const hazir = dosyalar.filter((d) => d.ad).length;
-  if (dil === "en") return kaynakRaporuEn(baslik, dosyalar, tarih, hazir);
+  if (dil === "en") return kaynakRaporuEn(baslik, dosyalar, tarih, hazir, lisanslar);
   const satirlar = [
     `KAYNAK RAPORU — ${baslik}`,
     `Oluşturulma: ${tarih}`,
@@ -331,6 +426,8 @@ export function kaynakRaporu(baslik: string, dosyalar: PaketDosyasi[], tarih: st
     if (ad) satirlar.push(`   Dosya: Kaynaklar/${ad}`);
     if (satir.durum === "yuklendi" && satir.baslik_eslesti === false) satirlar.push("   Uyarı: künyenin başlığı PDF'te bulunamadı; doğru dosya olduğu kontrol edilmeli.");
     if (satir.doi) satirlar.push(`   DOI: ${satir.doi}`);
+    const lisans = ad ? lisanslar.get(satir.id) : undefined;
+    if (lisans) satirlar.push(...lisansSatirlari(lisans, "tr"));
     satirlar.push("");
   });
   // Windows'un Not Defteri de doğru göstersin.
@@ -338,7 +435,7 @@ export function kaynakRaporu(baslik: string, dosyalar: PaketDosyasi[], tarih: st
 }
 
 /* Raporun İngilizcesi; satır düzeni Türkçesiyle aynı. */
-function kaynakRaporuEn(baslik: string, dosyalar: PaketDosyasi[], tarih: string, hazir: number): string {
+function kaynakRaporuEn(baslik: string, dosyalar: PaketDosyasi[], tarih: string, hazir: number, lisanslar: ReadonlyMap<string, PaketLisansi>): string {
   const klasor = KAYNAK_KLASORU.en;
   const satirlar = [
     `SOURCE REPORT — ${baslik}`,
@@ -357,6 +454,8 @@ function kaynakRaporuEn(baslik: string, dosyalar: PaketDosyasi[], tarih: string,
       satirlar.push("   Warning: the reference's title was not found in the PDF; check that it is the right file.");
     }
     if (satir.doi) satirlar.push(`   DOI: ${satir.doi}`);
+    const lisans = ad ? lisanslar.get(satir.id) : undefined;
+    if (lisans) satirlar.push(...lisansSatirlari(lisans, "en"));
     satirlar.push("");
   });
   return satirlar.join("\r\n");

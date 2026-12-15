@@ -2300,3 +2300,43 @@ button.merkez-baglanti { width: 100%; font: inherit; font-size: var(--fs-sm); te
 }
 .dosya-secici-ad { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); }
 .dosya-secici-ad[data-bos] { color: var(--muted); }
+
+/* ---------- Doğrulanmış arama (Verified Sources, Faz 1C) ---------- */
+/* Geçici PDF önizlemesi: çekmecede görüntüleyici + lisans bildirimi. Görüntüleyici yüksekliği kaplar, bildirim altta. */
+.gecici-pdf-onizleme { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 12px; height: min(78vh, 960px); min-height: 0; }
+.gecici-pdf-onizleme > .pdf-goruntuleyici { min-height: 0; border: 1px solid var(--line-soft); border-radius: var(--r-sm); overflow: hidden; }
+.lisans-bildirimi { display: grid; gap: 8px; }
+.lisans-bildirimi p { margin: 0; }
+.lisans-bildirimi-kisa { margin: 4px 0 0; overflow-wrap: anywhere; }
+.lisans-baglanti { display: inline-flex; align-items: center; gap: 4px; color: var(--primary-ink); overflow-wrap: anywhere; }
+/* Faz 1D: görüntüleyicide açılır lisans bildirimi; özet satırı okuma alanından tek satır alır. */
+.lisans-bildirimi-acilir { border: 1px solid var(--line-soft); border-radius: var(--r-sm); padding: 6px 10px; font-size: 13px; }
+.lisans-bildirimi-acilir > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 32px; cursor: pointer; list-style-position: inside; }
+.lisans-bildirimi-acilir > summary .lisans-bildirimi-ozet { overflow-wrap: anywhere; }
+.lisans-bildirimi-acilir > summary .lisans-bildirimi-ayrinti-etiketi { color: var(--muted); font-size: 12px; margin-inline-start: auto; }
+.lisans-bildirimi-acilir[open] > summary { margin-bottom: 8px; }
+@media (max-width: 760px) { .lisans-bildirimi-acilir > summary { min-height: 44px; } }
+.dogrulanmis-durum { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0 0; }
+.dogrulanmis-durum .projects-filter-button { margin-inline-start: auto; }
+@media (max-width: 760px) {
+  .gecici-pdf-onizleme { height: min(70vh, 720px); }
+}
+.dogrulanmis-durum .spin { animation: kaynak-don .9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .dogrulanmis-durum .spin { animation: none; } }
+/* Faz 1D: "Daha fazla doğrulanmış kaynak ara" — listenin altında, ortada. */
+.dogrulanmis-devam { display: flex; justify-content: center; margin: 12px 0 0; }
+@media (max-width: 760px) { .dogrulanmis-devam .projects-filter-button { min-height: 44px; width: 100%; justify-content: center; } }
+/* Faz 1D: Cümleye kaynak bul penceresinde PDF önizlemesi (pencerenin içinde; liste gizli ama korunur). */
+.gecici-pdf-onizleme--pencere { grid-template-rows: auto minmax(0, 1fr) auto; height: min(72vh, 880px); }
+.gecici-pdf-onizleme-ust { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.gecici-pdf-onizleme-baslik { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: 14px; }
+.kaynak-bul-eylemler { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+@media (max-width: 760px) {
+  .gecici-pdf-onizleme--pencere { height: min(76vh, 760px); }
+  .kaynak-bul-eylemler .projects-filter-button { min-height: 44px; }
+}
+/* Faz 1D: kayıtlı proje PDF'inde lisans bildirimi (görüntüleyicinin altında, açılır; okuma alanı esner). */
+.proje-pdf-lisansi { flex: 0 0 auto; padding: 8px 0 0; }
+.pdf-gorunum > .pdf-goruntuleyici { flex: 1 1 auto; }
+.kaynak-panel-pdf { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.kaynak-panel-pdf > .pdf-goruntuleyici { flex: 1; min-height: 0; }

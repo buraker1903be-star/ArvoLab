@@ -3,6 +3,12 @@ import { guvenlikBasliklari } from "./lib/guvenlik-basliklari";
 import { anahtarAyrimiKarari, ortamGirdisi, supabaseOrtamKarari } from "./lib/supabase/ortam-guvenligi";
 
 const PDF_WORKER = "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs";
+/*
+  PDF doğrulama motorunun ayrıştırıcısı (lib/pdf-dogrulama/ayristirici.ts)
+  pdfjs'yi ayrı bir iş parçacığında, ÇALIŞMA ANINDA çözülen bir yoldan
+  yükler; dosya izleyicisi bunu görmez (Verified Sources, Faz 1B).
+*/
+const PDF_ANA = "./node_modules/pdfjs-dist/legacy/build/pdf.mjs";
 
 /*
   OCR işçisi ve wasm çekirdeği (lib/ocr.ts).
@@ -117,11 +123,23 @@ function ortamDenetimi() {
 const nextConfig: NextConfig = {
   ...(ONIZLEME
     ? {
+        /*
+          Şifre korumalı önizleme (Faz 1D §13): Caddy, örn. lab.….sslip.io →
+          127.0.0.1:3150. Next 16 geliştirme sunucusu başka kökenden gelen
+          geliştirme isteklerini (HMR, _next varlıkları) engelliyor; eskiden
+          önizleme yalnızca 127.0.0.1'den açıldığı için gerekmiyordu. Kök adı
+          ortamdan gelir, kodda sabit alan adı yok; yalnızca önizleme dalında.
+        */
+        ...(process.env.ARVOLAB_ONIZLEME_KOKEN ? { allowedDevOrigins: [process.env.ARVOLAB_ONIZLEME_KOKEN] } : {}),
         turbopack: {
           resolveAlias: {
             "@/lib/supabase/server": "./scripts/onizleme/server.ts",
             "@/lib/supabase/client": "./scripts/onizleme/client.ts",
             "@/lib/supabase/admin": "./scripts/onizleme/admin.ts",
+            /* Geçici PDF kaydı bellekte (Verified Sources, Faz 1C): önizlemede yönetim istemcisi yok. */
+            "@/lib/gecici-pdf/depo": "./scripts/onizleme/gecici-depo.ts",
+            /* Yalnızca ARVOLAB_ONIZLEME_ORNEK_HAVUZ=1 ile örnek havuz (OpenAlex kotası dolu ağda ekran görüntüsü); yoksa gerçek modül. */
+            "@/lib/dogrulanmis-arama/saglayici": "./scripts/onizleme/dogrulanmis-saglayici.ts",
           },
         },
       }
@@ -181,11 +199,25 @@ const nextConfig: NextConfig = {
     "/api/cron/guideline-refresh": [PDF_WORKER, ...OCR_ISCISI],
     "/dashboard/documents": [PDF_WORKER],
     /*
+      Doğrulanmış arama (Faz 1C) PDF'leri bir UÇ NOKTADA ayrıştırıyor; uç
+      noktanın izi sayfanınkinden ayrı. İlk derlemede listede yoktu ve
+      izde ne pdf.mjs ne worker vardı: üretimde her doğrulama ayrıştırıcıyı
+      yükleyemeyip düşecek, hiçbir sonuç gösterilmeyecekti.
+    */
+    "/api/dogrulanmis-arama": [PDF_WORKER, PDF_ANA],
+    /*
       Kaynak PDF'inde başlık eşleşmesi (app/actions/kaynak-pdf.ts) de PDF
       okuyor; listede yoktu. ÜAK tablosu okuma da buradaydı, doçentlik
       modülüyle birlikte 20.11.2026'da kaldırıldı.
     */
-    "/dashboard/citations": [PDF_WORKER],
+    "/dashboard/citations": [PDF_WORKER, PDF_ANA],
+    /*
+      Kaynaklar sayfası kaynakça penceresini (KaynakcaPenceresi →
+      kaynakPdfleriniBul) barındırıyor; otomatik indirilen PDF artık
+      doğrulama motorunda ayrıştırılıyor (Faz 1B). Eskiden bu sayfada PDF
+      yalnızca indiriliyordu, ayrıştırılmıyordu.
+    */
+    "/dashboard/literature": [PDF_WORKER, PDF_ANA],
     /*
       Öğrencinin kendi kılavuzunu yüklemesi (app/actions/calisma-kilavuzu.ts →
       lib/guideline-scan.ts) aynı tarayıcıyı ve OCR'ı kullanıyor; işlem
@@ -194,8 +226,8 @@ const nextConfig: NextConfig = {
       çalışıyordu, öğrencinin taranmış PDF'i ise işçi dosyası pakette
       olmadığından düşebilirdi.
     */
-    "/dashboard/editor": [PDF_WORKER, ...OCR_ISCISI],
-    "/dashboard/editor/**": [PDF_WORKER, ...OCR_ISCISI],
+    "/dashboard/editor": [PDF_WORKER, PDF_ANA, ...OCR_ISCISI],
+    "/dashboard/editor/**": [PDF_WORKER, PDF_ANA, ...OCR_ISCISI],
   },
   experimental: {
     serverActions: {

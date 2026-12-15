@@ -192,8 +192,8 @@ const BOLUMLER: KilavuzBolumu[] = [
     },
     adimlar: [
       {
-        tr: "\"Kaynak bul\" ile OpenAlex ve Crossref dizinlerinde arayın; yıl aralığı ve \"Yalnızca açık erişim\" süzgeçleri vardır. Beğendiğinizi \"Listeme ekle\" ile alın.",
-        en: "Use \"Find sources\" to search the OpenAlex and Crossref indexes; there are year-range and \"Open access only\" filters. Add what you want with \"Add to my list\".",
+        tr: "\"Kaynak bul\" ile OpenAlex ve Crossref dizinlerinde arayın; yalnızca tam metin PDF'i doğrulanmış yayınlar listelenir ve sonuçlar bulundukça gelir. \"PDF'i Aç\" kaynağı eklemeden PDF'i gösterir (24 saat sizde kalır); beğendiğinizi \"Kaynağa Ekle\" ile alın.",
+        en: "Use \"Find sources\" to search the OpenAlex and Crossref indexes; only publications with a verified full-text PDF are listed, and results appear as they are found. \"Open PDF\" shows the PDF without adding the source (kept for you for 24 hours); add what you want with \"Add to sources\".",
       },
       {
         tr: "Zotero, Mendeley ya da EndNote'tan gelen RIS veya BibTeX dosyasını \"İçe aktar\" ile yükleyin (en fazla 5 MB) ya da tek bir DOI ile ekleyin.",

@@ -14,6 +14,7 @@ import { kunyeBasligi, type KaynakPdfSatiri } from "@/lib/kaynak-pdf";
 import { kaynakEslesmesi, SECIM_EN_KISA, type KaynakEslesmesi } from "@/lib/pdf-secim";
 import { SECIM_ANALIZ_SORUSU, type KaynakMesaji } from "@/lib/ai/kaynak-sohbeti";
 import type { OkumaKonumu, PdfSecimi } from "./pdf-goruntuleyici";
+import ProjePdfLisansi from "@/app/dashboard/_components/proje-pdf-lisansi";
 
 /*
   KAYNAK PDF PANELİ — YAZIM STÜDYOSU (16.11.2026). Tek yolculuk:
@@ -854,6 +855,8 @@ export default function KaynakPdfPaneli({
           <div className="pdf-gorunum" hidden={gorunum !== "pdf"}>
             {pdf ? (
               <PdfGoruntuleyici
+                /* Faz 1D (D06): farklı PDF yeni örnek kurar; önceki belgenin arama/seçim durumu taşınmaz. Okuma konumu konumAl'dan geri gelir. */
+                key={pdf.id}
                 pdfId={pdf.id}
                 gidilecekSayfa={gidilecek}
                 onPasaj={setPasajSonucu}
@@ -866,6 +869,7 @@ export default function KaynakPdfPaneli({
                 onSurum={surumGeldi}
               />
             ) : null}
+            {pdf ? <ProjePdfLisansi pdfId={pdf.id} /> : null}
           </div>
 
           {gorunum === "ai" && pdf ? (

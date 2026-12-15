@@ -21,7 +21,9 @@ export function DilSaglayici({ dil, saatDilimi, children }: { dil: Dil; saatDili
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
       if (tz && !document.cookie.includes(`${SAAT_DILIMI_CEREZI}=${encodeURIComponent(tz)}`)) {
-        document.cookie = `${SAAT_DILIMI_CEREZI}=${encodeURIComponent(tz)}; path=/; max-age=31536000; samesite=lax`;
+        /* HTTPS'te Secure (Faz 1D önizleme denetimi): eskiden her yerde Secure'süzdü. HTTP'deki yerel geliştirmede eklenmez, WebKit orada düşürür. */
+        const guvenli = window.location.protocol === "https:" ? "; secure" : "";
+        document.cookie = `${SAAT_DILIMI_CEREZI}=${encodeURIComponent(tz)}; path=/; max-age=31536000; samesite=lax${guvenli}`;
       }
     } catch {
       // saat dilimi okunamazsa varsayılan kalır
