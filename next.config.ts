@@ -3,6 +3,12 @@ import { guvenlikBasliklari } from "./lib/guvenlik-basliklari";
 import { anahtarAyrimiKarari, ortamGirdisi, supabaseOrtamKarari } from "./lib/supabase/ortam-guvenligi";
 
 const PDF_WORKER = "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs";
+/*
+  PDF doğrulama motorunun ayrıştırıcısı (lib/pdf-dogrulama/ayristirici.ts)
+  pdfjs'yi ayrı bir iş parçacığında, ÇALIŞMA ANINDA çözülen bir yoldan
+  yükler; dosya izleyicisi bunu görmez (Verified Sources, Faz 1B).
+*/
+const PDF_ANA = "./node_modules/pdfjs-dist/legacy/build/pdf.mjs";
 
 /*
   OCR işçisi ve wasm çekirdeği (lib/ocr.ts).
@@ -185,7 +191,14 @@ const nextConfig: NextConfig = {
       okuyor; listede yoktu. ÜAK tablosu okuma da buradaydı, doçentlik
       modülüyle birlikte 20.11.2026'da kaldırıldı.
     */
-    "/dashboard/citations": [PDF_WORKER],
+    "/dashboard/citations": [PDF_WORKER, PDF_ANA],
+    /*
+      Kaynaklar sayfası kaynakça penceresini (KaynakcaPenceresi →
+      kaynakPdfleriniBul) barındırıyor; otomatik indirilen PDF artık
+      doğrulama motorunda ayrıştırılıyor (Faz 1B). Eskiden bu sayfada PDF
+      yalnızca indiriliyordu, ayrıştırılmıyordu.
+    */
+    "/dashboard/literature": [PDF_WORKER, PDF_ANA],
     /*
       Öğrencinin kendi kılavuzunu yüklemesi (app/actions/calisma-kilavuzu.ts →
       lib/guideline-scan.ts) aynı tarayıcıyı ve OCR'ı kullanıyor; işlem
@@ -194,8 +207,8 @@ const nextConfig: NextConfig = {
       çalışıyordu, öğrencinin taranmış PDF'i ise işçi dosyası pakette
       olmadığından düşebilirdi.
     */
-    "/dashboard/editor": [PDF_WORKER, ...OCR_ISCISI],
-    "/dashboard/editor/**": [PDF_WORKER, ...OCR_ISCISI],
+    "/dashboard/editor": [PDF_WORKER, PDF_ANA, ...OCR_ISCISI],
+    "/dashboard/editor/**": [PDF_WORKER, PDF_ANA, ...OCR_ISCISI],
   },
   experimental: {
     serverActions: {

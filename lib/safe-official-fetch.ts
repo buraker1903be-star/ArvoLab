@@ -51,14 +51,68 @@ export function isPrivateAddress(address: string): boolean {
       // IETF ayrılmış (192.0.0/24) ve kıyaslama (198.18/15) blokları.
       (a === 192 && b === 0) ||
       (a === 198 && (b === 18 || b === 19)) ||
+      // Belgeleme blokları (TEST-NET-2/3, RFC 5737): genel ağda olmamalı (Faz 1B).
+      (a === 198 && b === 51 && hedef.split(".")[2] === "100") ||
+      (a === 203 && b === 0 && hedef.split(".")[2] === "113") ||
       a >= 224
     );
   }
 
   const value = hedef.toLowerCase();
-  return value === "::1" || value === "::" || value.startsWith("fc") ||
+  if (value === "::1" || value === "::" || value.startsWith("fc") ||
     value.startsWith("fd") || value.startsWith("fe8") || value.startsWith("fe9") ||
-    value.startsWith("fea") || value.startsWith("feb") || value.startsWith("ff");
+    value.startsWith("fea") || value.startsWith("feb") || value.startsWith("ff")) return true;
+  return ipv6AyrilmisMi(value);
+}
+
+/*
+  IPv6'yı sekiz 16 bitlik gruba açar ("2002::1" → [0x2002,0,0,0,0,0,0,1]).
+  Metin önekine bakmak ("2002:" ile başlıyor mu) "2002:0::" ve "2002::"
+  gibi yazımlarda tutarlı ama "64:ff9b::" ile "0064:ff9b::" farklı
+  görünür; gruplara açınca yazım farkı kalmaz. Geçersizse null.
+*/
+function ipv6Gruplari(deger: string): number[] | null {
+  let metin = deger.split("%")[0];
+  // Sondaki gömülü IPv4 ("::1.2.3.4") iki gruba çevrilir.
+  const v4 = metin.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4) {
+    const p = v4[1].split(".").map(Number);
+    if (p.some((n) => !(n >= 0 && n <= 255))) return null;
+    metin = metin.slice(0, -v4[1].length) + `${((p[0] << 8) | p[1]).toString(16)}:${((p[2] << 8) | p[3]).toString(16)}`;
+  }
+  const [bas, son, fazla] = metin.split("::");
+  if (fazla !== undefined) return null;
+  const parca = (s: string | undefined) => (s ? s.split(":").map((g) => parseInt(g, 16)) : []);
+  const a = parca(bas);
+  const b = parca(son);
+  const eksik = 8 - a.length - b.length;
+  if (son === undefined ? a.length !== 8 : eksik < 0) return null;
+  const gruplar = [...a, ...Array(son === undefined ? 0 : eksik).fill(0), ...b];
+  return gruplar.length === 8 && gruplar.every((g) => Number.isInteger(g) && g >= 0 && g <= 0xffff) ? gruplar : null;
+}
+
+/*
+  Faz 1A denetiminde süzgeçte olmadığı görülen IPv6 blokları (Verified
+  Sources, Faz 1B, 15.12.2026). Hepsi bir IPv4 adresini IPv6 içine
+  gömerek ya da tünelleyerek İÇ AĞA ulaşmanın yolları ya da genel ağda
+  hiç bulunmaması gereken bloklar:
+    64:ff9b::/96 ve 64:ff9b:1::/48 (NAT64): ağ geçidi gömülü IPv4'e
+      (ör. 64:ff9b::a9fe:a9fe = 169.254.169.254) bağlanır;
+    2002::/16 (6to4) ve 2001:0::/32 (Teredo): gömülü IPv4'e tünel;
+    ::/96 (IPv4 uyumlu, kullanımdan kalkmış): ::127.0.0.1 gibi;
+    2001:db8::/32 (belgeleme), 100::/64 (atma), fec0::/10 (eski yerel).
+*/
+function ipv6AyrilmisMi(deger: string): boolean {
+  const g = ipv6Gruplari(deger);
+  if (!g) return isIP(deger) === 6; // çözülemeyen ama geçerli sayılan biçim: güvenli tarafta kal
+  if (g[0] === 0x64 && g[1] === 0xff9b && (g.slice(2, 6).every((x) => x === 0) || g[2] === 1)) return true;
+  if (g[0] === 0x2002) return true;
+  if (g[0] === 0x2001 && g[1] === 0) return true;
+  if (g[0] === 0x2001 && g[1] === 0xdb8) return true;
+  if (g.slice(0, 6).every((x) => x === 0)) return true;
+  if (g[0] === 0x100 && g.slice(1, 4).every((x) => x === 0)) return true;
+  if ((g[0] & 0xffc0) === 0xfec0) return true;
+  return false;
 }
 
 /**

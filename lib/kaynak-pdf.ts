@@ -84,6 +84,12 @@ export function pdfMi(bayt: Uint8Array): boolean {
   erişim konumunun PDF'i, sonra diğer konumların PDF'leri, en son
   oa_url (çoğu zaman PDF'in kendisi değil, açılış sayfası; yine de
   denenir — ilk bayt denetimi HTML'i eler). Tekrarlar atılır.
+
+  KULLANILMIYOR (Verified Sources, Faz 1B, 15.12.2026): otomatik indirme
+  artık lib/pdf-dogrulama/adaylar.ts → openAlexPdfAdaylari kullanıyor.
+  Buradaki `oa_locations` alanı OpenAlex'in güncel yanıtında yok; bu
+  işlev bu yüzden yalnızca best_oa_location ve oa_url'i görüyordu.
+  Testi (tests/unit/kaynak-pdf.test.ts) eski sözleşmeyi belgeliyor.
 */
 export function pdfAdaylari(kayit: unknown): string[] {
   const w = (kayit ?? {}) as Record<string, unknown>;
@@ -167,14 +173,19 @@ export function pdfHazirMi(durum: PdfDurumu | null | undefined): boolean {
     - pdf_degil:   sunucu PDF yerine bir sayfa döndürdü (giriş, "erişiminiz yok")
     - depo:        PDF indi ama bizim depomuza yazılamadı
     - beklenmeyen: indirme kodunda beklenmeyen hata (bizim sorunumuz)
+    - kimlik:      PDF indi ama bu künyenin yayını olduğu doğrulanamadı ya da
+                   başka bir yayına ait çıktı; ya da yalnızca özet/bozuk/şifreli
+                   (Verified Sources, Faz 1B, 15.12.2026: eskiden otomatik
+                   indirilen PDF hiçbir kimlik denetiminden geçmeden
+                   kaydediliyordu)
 */
-export type IndirmeSorunu = "erisim" | "pdf_degil" | "depo" | "beklenmeyen";
+export type IndirmeSorunu = "erisim" | "pdf_degil" | "kimlik" | "depo" | "beklenmeyen";
 export type IndirmeSorunlari = Record<IndirmeSorunu, number>;
-export const bosIndirmeSorunlari = (): IndirmeSorunlari => ({ erisim: 0, pdf_degil: 0, depo: 0, beklenmeyen: 0 });
+export const bosIndirmeSorunlari = (): IndirmeSorunlari => ({ erisim: 0, pdf_degil: 0, kimlik: 0, depo: 0, beklenmeyen: 0 });
 
 /* Bir künyenin birden çok adayı olabilir: en ağır neden sayılır (bizim
    sorunumuz, karşı tarafınkini örtmesin). */
-const SORUN_AGIRLIGI: Record<IndirmeSorunu, number> = { erisim: 1, pdf_degil: 2, depo: 3, beklenmeyen: 4 };
+const SORUN_AGIRLIGI: Record<IndirmeSorunu, number> = { erisim: 1, pdf_degil: 2, kimlik: 2.5, depo: 3, beklenmeyen: 4 };
 export function agirSorun(onceki: IndirmeSorunu | null, yeni: IndirmeSorunu): IndirmeSorunu {
   return onceki && SORUN_AGIRLIGI[onceki] >= SORUN_AGIRLIGI[yeni] ? onceki : yeni;
 }
@@ -183,6 +194,7 @@ export function sorunlariTopla(a: IndirmeSorunlari, b: Partial<IndirmeSorunlari>
   return {
     erisim: a.erisim + (b?.erisim ?? 0),
     pdf_degil: a.pdf_degil + (b?.pdf_degil ?? 0),
+    kimlik: a.kimlik + (b?.kimlik ?? 0),
     depo: a.depo + (b?.depo ?? 0),
     beklenmeyen: a.beklenmeyen + (b?.beklenmeyen ?? 0),
   };
@@ -205,6 +217,15 @@ export function indirmeSorunuBildirimleri(s: IndirmeSorunlari): { tur: "error" |
       metin: {
         tr: `${bizim} kaynağın PDF'i bizim tarafımızdaki bir sorun yüzünden kaydedilemedi. Biraz sonra "PDF'leri bul"u yeniden deneyin; sürerse destek ekibine yazın.`,
         en: `The PDF for ${bizim} ${bizim === 1 ? "source" : "sources"} couldn't be saved because of a problem on our side. Try "Find PDFs" again shortly; if it persists, contact support.`,
+      },
+    });
+  }
+  if (s.kimlik) {
+    bildirimler.push({
+      tur: "info",
+      metin: {
+        tr: `${s.kimlik} kaynak için bulunan PDF bu kaynağa ait olduğu doğrulanamadığı için kaydedilmedi (başka bir yayın, yalnızca özet ya da okunamayan dosya). "Kaynağa git" ile açıp doğru PDF'i kendiniz yükleyebilirsiniz.`,
+        en: `For ${s.kimlik} ${s.kimlik === 1 ? "source" : "sources"}, the PDF found wasn't saved because it couldn't be verified as that source (a different publication, an abstract only, or an unreadable file). Open it with "Go to source" and upload the correct PDF yourself.`,
       },
     });
   }

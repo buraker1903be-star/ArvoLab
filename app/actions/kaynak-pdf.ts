@@ -3,12 +3,15 @@
 import { calismaListeleriniYenile } from "@/lib/liste-yenileme";
 import { getAuthContext, oturumYokMesaji } from "@/lib/auth-guards";
 import { isSubscriptionBlocked, abonelikKapaliMesaji } from "@/lib/access";
-import { varsayilanGetir } from "@/lib/kanit/dizin";
-import { guvenliIndir, indirmeHatasiTuru } from "@/lib/guvenli-indir";
+import { CROSSREF_USER_AGENT } from "@/lib/doi";
+import { openAlexBeklenenYayin, openAlexPdfAdaylari } from "@/lib/pdf-dogrulama/adaylar";
+import { SureButcesi } from "@/lib/pdf-dogrulama/butce";
+import { mevcutDurumaEsle } from "@/lib/pdf-dogrulama/esleme";
+import { pdfDogrula } from "@/lib/pdf-dogrulama/motor";
+import { crossrefKullaniciAjani, openAlexAdresiniTanimla } from "@/lib/pdf-dogrulama/saglayici";
+import { pdfDogrulamaOrtami } from "@/lib/pdf-dogrulama/sunucu";
 import { extractTextFromBuffer } from "@/lib/document-extract";
 import {
-  PDF_EN_FAZLA_BAYT,
-  agirSorun,
   bosIndirmeSorunlari,
   pdfBaslangicKarari,
   pdfHazirMi,
@@ -16,7 +19,6 @@ import {
   kaynakRaporu,
   kunyeAnahtari,
   paketDosyalari,
-  pdfAdaylari,
   pdfMi,
   type DogrulamaDurumu,
   type IndirmeSorunlari,
@@ -47,12 +49,16 @@ import { secimiDogrula } from "@/lib/pdf-secim";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PARTI = 3;
 /*
-  Bir çağrının süre bütçesi. Sayfanın maxDuration'ı 60 sn; yavaş bir
+  Bir çağrının süre bütçesi. En kısa barındıran sayfanın (Yazım
+  Stüdyosu, write/page.tsx) maxDuration'ı 60 sn; Kaynaklar 120, editör
+  300 (eskiden yorum yalnızca "60 sn" diyordu). Yavaş bir
   arşiv sunucusu partinin tamamını yemesin. Bütçe dolunca kalan künyelere
   bu çağrıda bakılmaz (satır dönmez, "henüz bakılmadı" kalır); öğrenci
   düğmeye yeniden basınca yalnızca onlar sorulur.
 */
 const SURE_BUTCESI_MS = 40_000;
+/* Dış işler bittikten sonra son künyenin depoya yazılması ve kaydı için ayrılan süre. */
+const KAPANIS_PAYI_MS = 8_000;
 const KOVA = "project-files";
 
 const SECIM = "id, kunye_anahtari, kunye, doi, durum, depo_yolu, kaynak_adres, baslik_eslesti, bakildi, kaynak_id";
@@ -149,9 +155,15 @@ export async function kaynakPdfleriniBul(
 
   const satirlar: KaynakPdfSatiri[] = [];
   const sorunlar = bosIndirmeSorunlari();
-  const butceSonu = Date.now() + SURE_BUTCESI_MS;
+  /*
+    KESİN BÜTÇE (Faz 1B): dış işler (dizin, indirme, ayrıştırma) bütçenin
+    KAPANIS_PAYI_MS öncesinde biter; kalan süre depoya yazma ve kayıt
+    güncellemesi için. Eskiden yalnızca künye/aday başında bakılıyordu.
+  */
+  const butce = new SureButcesi(SURE_BUTCESI_MS, { kapanisPayiMs: KAPANIS_PAYI_MS });
+  const ortam = pdfDogrulamaOrtami(user.id);
   for (const k of parti) {
-    if (Date.now() > butceSonu) break;
+    if (butce.doldu()) break;
     const anahtar = kunyeAnahtari(k.kunye);
     if (!anahtar || hazir.has(anahtar)) continue;
     const doi = k.doi?.trim().slice(0, 300) || null;
@@ -165,7 +177,6 @@ export async function kaynakPdfleriniBul(
       kunye: k.kunye.trim().slice(0, 2000),
       doi,
       bakildi: new Date().toISOString(),
-      baslik_eslesti: null as boolean | null,
     };
 
     let durum: PdfDurumu;
@@ -173,59 +184,70 @@ export async function kaynakPdfleriniBul(
     let yolBayti: Uint8Array | null = null;
     let kaynakAdres: string | null = null;
     let sorun: IndirmeSorunu | null = null;
+    let baslikEslesti: boolean | null = null;
 
     if (baslangic === "kayit_yok") {
       durum = "kayit_yok";
     } else if (baslangic === "bulunamadi") {
       durum = "bulunamadi";
     } else {
-      // DOI'nin açık erişim konumları OpenAlex'ten; ağ hatası "bulunamadı" sayılmaz.
-      let adaylar: string[] = [];
+      /*
+        DOI'nin açık erişim konumları ve BEKLENEN YAYIN KİMLİĞİ OpenAlex'ten
+        (Verified Sources, Faz 1B). Ağ hatası "bulunamadı" sayılmaz. Çağrının
+        süresi kalan bütçeyle sınırlı: eskiden sabit 9 sn'ydi ve bütçenin
+        sonunda başlayan bir çağrı bütçeyi aşıyordu.
+      */
+      let eserKaydi: unknown = null;
       let dizinHatasi = false;
+      const dizinSuresi = butce.sinirla(9_000);
+      if (dizinSuresi <= 0) break;
       try {
-        const yanit = await varsayilanGetir(`https://api.openalex.org/works/doi:${encodeURIComponent(doi!)}`);
-        if (yanit.durum >= 200 && yanit.durum < 300) adaylar = pdfAdaylari(yanit.veri);
-        else if (yanit.durum !== 404) dizinHatasi = true;
+        const yanit = await fetch(openAlexAdresiniTanimla(`https://api.openalex.org/works/doi:${encodeURIComponent(doi!)}`), {
+          headers: { Accept: "application/json", "User-Agent": crossrefKullaniciAjani(CROSSREF_USER_AGENT) },
+          signal: AbortSignal.any([AbortSignal.timeout(dizinSuresi), butce.sinyal()]),
+          cache: "no-store",
+        });
+        if (yanit.ok) eserKaydi = await yanit.json().catch(() => null);
+        else if (yanit.status !== 404) dizinHatasi = true;
       } catch {
         dizinHatasi = true;
       }
-
-      durum = adaylar.length ? "erisilemedi" : dizinHatasi ? "erisilemedi" : "bulunamadi";
-      if (!adaylar.length && dizinHatasi) sorun = "erisim";
-      for (const aday of adaylar) {
-        if (Date.now() > butceSonu) break;
-        try {
-          const indirilen = await guvenliIndir(aday, PDF_EN_FAZLA_BAYT);
-          /* Yayınevinin giriş sayfası ya da "erişiminiz yok" HTML'i PDF değil.
-             Adres yine saklanır: öğrenci "Kaynağa git" ile açıp kendisi
-             indirebilsin (eskiden bu durumda bağlantı da kayboluyordu). */
-          if (!pdfMi(indirilen.bayt)) {
-            sorun = agirSorun(sorun, "pdf_degil");
-            kaynakAdres = indirilen.sonAdres;
-            continue;
-          }
+      const beklenen = openAlexBeklenenYayin(eserKaydi);
+      const adaylar = openAlexPdfAdaylari(eserKaydi);
+      if (dizinHatasi || (eserKaydi && !beklenen)) {
+        durum = "erisilemedi";
+        sorun = "erisim";
+      } else if (!beklenen || !adaylar.length) {
+        durum = "bulunamadi";
+      } else {
+        const dogrulama = await pdfDogrula({ beklenen, adaylar, butce, sinirlayici: ortam.sinirlayici, birimAl: ortam.birimAl });
+        if (dogrulama.beklenmeyen) console.error("[kaynak-pdf] doğrulamada beklenmeyen hata:", dogrulama.denemeler.filter((d) => d.neden === "beklenmeyen").map((d) => d.url));
+        for (const d of dogrulama.denemeler) {
+          if (d.sinif !== "dogrulandi") console.warn("[kaynak-pdf] aday düştü:", d.sinif, d.neden, d.url);
+        }
+        const esleme = mevcutDurumaEsle(dogrulama);
+        // Bütçe/sayaç doldu: bakılmamış künyeye hüküm yazılmaz; öğrenci yeniden basınca sorulur.
+        if (!esleme.yaz) continue;
+        durum = esleme.durum;
+        sorun = esleme.sorun;
+        kaynakAdres = esleme.kaynakAdres;
+        baslikEslesti = esleme.baslikEslesti;
+        const dosya = dogrulama.dosya ?? dogrulama.kimlikDogrulanan;
+        if (dosya) {
           const hedef = otomatikYol(projectId, anahtar);
           const { error: yuklemeHatasi } = await supabase.storage
             .from(KOVA)
-            .upload(hedef, indirilen.bayt, { contentType: "application/pdf", upsert: false });
+            .upload(hedef, dosya.bayt, { contentType: "application/pdf", upsert: false });
           if (yuklemeHatasi) {
             // PDF indi ama BİZİM depomuza yazılamadı: öğrenciye "yayıncı izin vermedi" denmez.
             console.error("[kaynak-pdf] depoya yazılamadı:", yuklemeHatasi.message);
-            sorun = agirSorun(sorun, "depo");
-            kaynakAdres = indirilen.sonAdres;
-            continue;
+            durum = "erisilemedi";
+            sorun = "depo";
+            baslikEslesti = null;
+          } else {
+            yol = hedef;
+            yolBayti = dosya.bayt;
           }
-          durum = "indirildi";
-          yol = hedef;
-          yolBayti = indirilen.bayt;
-          kaynakAdres = indirilen.sonAdres;
-          break;
-        } catch (hata) {
-          const tur = indirmeHatasiTuru(hata);
-          // Beklenmeyen hata BİZİM sorunumuz: uyarı değil hata olarak log'a gider.
-          (tur === "beklenmeyen" ? console.error : console.warn)("[kaynak-pdf] indirilemedi:", tur, aday, hata instanceof Error ? hata.message : hata);
-          sorun = agirSorun(sorun, tur);
-          kaynakAdres = aday;
         }
       }
     }
@@ -233,7 +255,7 @@ export async function kaynakPdfleriniBul(
 
     const sonuc = await otomatikSonucuYaz<KaynakPdfSatiri>(
       supabase,
-      { ...kayit, durum, depo_yolu: yol, kaynak_adres: kaynakAdres },
+      { ...kayit, durum, depo_yolu: yol, kaynak_adres: kaynakAdres, baslik_eslesti: baslikEslesti },
       SECIM,
     );
     if (sonuc.tur !== "yazildi" && yol) {
