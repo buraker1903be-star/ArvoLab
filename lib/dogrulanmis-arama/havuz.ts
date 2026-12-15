@@ -113,7 +113,27 @@ export function surumTamamlanmisAdaylar(k: AramaKaydi): PdfAdayi[] {
   const kendiSaglayici = ayriDoi ? (oaDoi === kendi ? "openalex" : crDoi === kendi ? "crossref" : null) : null;
   return (k.pdfAdaylari ?? [])
     .filter((a) => !ayriDoi || a.saglayici === kendiSaglayici)
+    .filter((a) => kamuMaliTeyitli(a, ayniDoi ? k.crossrefLisanslari ?? [] : []))
     .map((a) => (ayniDoi ? lisansSurumunuTamamla(a, k.crossrefLisanslari ?? []) : a));
+}
+
+/*
+  YALNIZCA OPENALEX'İN SÖYLEDİĞİ KAMU MALI / CC0 KABUL EDİLMEZ (Faz 1C,
+  ölçüm sonrası sıkılaştırma). İlk gerçek ölçümde gösterilen 6 yayının
+  3'ü Türk üniversitesi deposundaki yüksek lisans tezleriydi; OpenAlex
+  onları "public-domain" diye işaretliyordu ama PDF'lerin hiçbirinde
+  böyle bir beyan yok ve yaşayan yazarın yeni tezinin kamu malı olması
+  çok düşük olasılık. Kimlik doğruydu, KULLANIM HAKKI muhtemelen yanlıştı.
+  Kural: OpenAlex konumunun kamu malı/CC0 lisansı ancak aynı DOI'nin
+  Crossref kaydı AYNI sınıfı veriyorsa geçer. DOI'siz kayıtta teyit
+  kaynağı yok: geçmez. CC BY ailesi bu kuraldan etkilenmez (sürüm
+  tamamlama zaten Crossref teyidi istiyor ya da adres sürümlü geliyor).
+*/
+function kamuMaliTeyitli(a: PdfAdayi, crossref: CrossrefLisansKaydi[]): boolean {
+  if (a.saglayici !== "openalex") return true;
+  const sinif = lisansiCoz(a.lisans).sinif;
+  if (sinif !== "kamu_mali" && sinif !== "cc0") return true;
+  return crossref.some((l) => lisansiCoz(l.url).sinif === sinif);
 }
 
 /*
@@ -133,11 +153,12 @@ export function lisansSorusuGerekenler(kayitlar: AramaKaydi[]): string[] {
   const dois: string[] = [];
   for (const k of kayitlar) {
     if (!k.doi || k.ham?.crossref || k.crossrefLisansDoi) continue;
-    if (uygunAdaylar(k.pdfAdaylari).length) continue;
+    if (uygunAdaylar(surumTamamlanmisAdaylar(k)).length) continue;
+    // Sürümsüz CC lisansı ya da teyit isteyen kamu malı/CC0 (kamuMaliTeyitli).
     const surumsuz = (k.pdfAdaylari ?? []).some((a) => {
       if (a.saglayici !== "openalex" || !a.dogrudanPdf || !a.surum) return false;
       const c = lisansiCoz(a.lisans);
-      return SURUMLU.has(c.sinif) && !c.surum;
+      return (SURUMLU.has(c.sinif) && !c.surum) || c.sinif === "kamu_mali" || c.sinif === "cc0";
     });
     if (surumsuz && /^10\.\d{4,9}\/[^\s,]+$/.test(k.doi)) dois.push(k.doi.toLowerCase());
   }

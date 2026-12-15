@@ -375,3 +375,19 @@ test("C09/C10: bir dizine ulaşılamamışken sıfır sonuç 'sonuç yok' DEĞİ
   assert.equal((kismi.at(-1) as { tur: string }).tur, "bitti");
   assert.deepEqual((kismi.at(-1) as { eksikDizin: string[] }).eksikDizin, ["openalex"]);
 });
+
+test("yalnızca OpenAlex'in söylediği kamu malı/CC0 kabul edilmez; aynı DOI'nin Crossref kaydı aynı sınıfı verirse geçer", () => {
+  const pd = (doi: string | null) => kayit({ doi, saglayici: "openalex", pdfAdaylari: [oa("https://depo.example/tez.pdf", "public-domain", { surum: "submittedVersion", lisansSurumu: null })] });
+  assert.equal(uygunAdaylar(surumTamamlanmisAdaylar(kayitlariBirlestir([[pd(null)]], 10)[0])).length, 0, "DOI'siz tez: teyit yok");
+  assert.equal(uygunAdaylar(surumTamamlanmisAdaylar(kayitlariBirlestir([[pd("10.7777/a")]], 10)[0])).length, 0, "Crossref sorulmadı");
+  const teyitli = kayitlariBirlestir([[pd("10.7777/b")]], 10)[0];
+  teyitli.crossrefLisanslari = [{ url: "https://creativecommons.org/publicdomain/mark/1.0/", surum: "unspecified" }];
+  teyitli.crossrefLisansDoi = "10.7777/b";
+  assert.equal(surumTamamlanmisAdaylar(teyitli).length, 1, "aynı DOI'nin Crossref'i kamu malı diyor");
+  const celiskili = kayitlariBirlestir([[pd("10.7777/c")]], 10)[0];
+  celiskili.crossrefLisanslari = [{ url: CC_BY_4, surum: "vor" }];
+  celiskili.crossrefLisansDoi = "10.7777/c";
+  assert.equal(surumTamamlanmisAdaylar(celiskili).length, 0, "Crossref başka sınıf diyor");
+  // CC BY OpenAlex adayı etkilenmez.
+  assert.equal(surumTamamlanmisAdaylar(kayitlariBirlestir([[kayit({ doi: null, saglayici: "openalex", pdfAdaylari: [oa("https://r.example/x.pdf", CC_BY_4)] })]], 10)[0]).length, 1);
+});
