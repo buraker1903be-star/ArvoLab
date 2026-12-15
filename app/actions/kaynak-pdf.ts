@@ -9,7 +9,9 @@ import { SureButcesi } from "@/lib/pdf-dogrulama/butce";
 import { mevcutDurumaEsle } from "@/lib/pdf-dogrulama/esleme";
 import { pdfDogrula } from "@/lib/pdf-dogrulama/motor";
 import { crossrefKullaniciAjani, openAlexAdresiniTanimla } from "@/lib/pdf-dogrulama/saglayici";
-import { pdfDogrulamaOrtami } from "@/lib/pdf-dogrulama/sunucu";
+import { hukmuYaz, pdfDogrulamaOrtami } from "@/lib/pdf-dogrulama/sunucu";
+import { hukumKur, type HukumSatiri } from "@/lib/pdf-dogrulama/hukum";
+import { kunyeEserUyumu, openAlexKimligi } from "@/lib/pdf-dogrulama/doisiz";
 import { extractTextFromBuffer } from "@/lib/document-extract";
 import {
   bosIndirmeSorunlari,
@@ -119,7 +121,10 @@ export async function kaynakSecimiDogrula(girdi: { projectId: string; pdfId: str
   return { sayfa: sonuc.sayfa, metin: sonuc.kanonik, sonrakiSayfaya: Boolean(sonuc.sonrakiSayfaya) };
 }
 
-type Kunye = { kunye: string; doi?: string | null; dogrulama?: DogrulamaDurumu | null };
+/* openAlexId (Faz 1B.1, §8): DOI'siz yayın için. İstemciden gelir, GÜVENİLMEZ:
+   biçimi sınanır, kayıt sunucuda çekilir ve künyeye ait olduğu ayrıca
+   doğrulanır (lib/pdf-dogrulama/doisiz.ts). */
+type Kunye = { kunye: string; doi?: string | null; dogrulama?: DogrulamaDurumu | null; openAlexId?: string | null };
 
 /**
  * Künyelerin açık erişimli PDF'lerini arar ve indirir (en fazla PARTI).
@@ -168,7 +173,8 @@ export async function kaynakPdfleriniBul(
     if (!anahtar || hazir.has(anahtar)) continue;
     const doi = k.doi?.trim().slice(0, 300) || null;
     // Başlangıç kararı saf ve testli (lib/kaynak-pdf.ts). "ertele": hüküm yazılmaz.
-    const baslangic = pdfBaslangicKarari(k.dogrulama ?? null, doi);
+    const openAlexId = doi ? null : openAlexKimligi(k.openAlexId);
+    const baslangic = pdfBaslangicKarari(k.dogrulama ?? null, doi, openAlexId);
     if (baslangic === "ertele") continue;
     const kayit = {
       project_id: projectId,
@@ -185,6 +191,7 @@ export async function kaynakPdfleriniBul(
     let kaynakAdres: string | null = null;
     let sorun: IndirmeSorunu | null = null;
     let baslikEslesti: boolean | null = null;
+    let hukum: HukumSatiri | null = null;
 
     if (baslangic === "kayit_yok") {
       durum = "kayit_yok";
@@ -202,7 +209,8 @@ export async function kaynakPdfleriniBul(
       const dizinSuresi = butce.sinirla(9_000);
       if (dizinSuresi <= 0) break;
       try {
-        const yanit = await fetch(openAlexAdresiniTanimla(`https://api.openalex.org/works/doi:${encodeURIComponent(doi!)}`), {
+        const eserAdresi = doi ? `https://api.openalex.org/works/doi:${encodeURIComponent(doi)}` : `https://api.openalex.org/works/${openAlexId!}`;
+        const yanit = await fetch(openAlexAdresiniTanimla(eserAdresi), {
           headers: { Accept: "application/json", "User-Agent": crossrefKullaniciAjani(CROSSREF_USER_AGENT) },
           signal: AbortSignal.any([AbortSignal.timeout(dizinSuresi), butce.sinyal()]),
           cache: "no-store",
@@ -214,6 +222,15 @@ export async function kaynakPdfleriniBul(
       }
       const beklenen = openAlexBeklenenYayin(eserKaydi);
       const adaylar = openAlexPdfAdaylari(eserKaydi);
+      /* DOI'siz yol: istemcinin verdiği kimliğin kaydı bu künyeye ait değilse
+         hiçbir şey yazılmaz (kalıcı bir "PDF yok" hükmü de verilmez). */
+      if (!doi && beklenen && !dizinHatasi) {
+        const uyum = kunyeEserUyumu(kayit.kunye, beklenen);
+        if (!uyum.uygun) {
+          console.warn("[kaynak-pdf] OpenAlex kimliği künyeye uymadı:", openAlexId, uyum.neden);
+          continue;
+        }
+      }
       if (dizinHatasi || (eserKaydi && !beklenen)) {
         durum = "erisilemedi";
         sorun = "erisim";
@@ -232,7 +249,14 @@ export async function kaynakPdfleriniBul(
         sorun = esleme.sorun;
         kaynakAdres = esleme.kaynakAdres;
         baslikEslesti = esleme.baslikEslesti;
-        const dosya = dogrulama.dosya ?? dogrulama.kimlikDogrulanan;
+        hukum = hukumKur(beklenen, dogrulama);
+        /* YALNIZCA tam doğrulanmış dosya (kimlik + kullanım hakkı) depoya
+           girer. Faz 1B'de burada `dosya ?? kimlikDogrulanan` vardı:
+           kimliği doğru ama lisansı uygun olmayan (NC, other-oa,
+           lisanssız) PDF de öğrencinin çalışmasına yazılıyordu. Ürün sahibi
+           kararı D1 (Faz 1B.1): böyle bir dosya hiçbir depoya yazılmaz;
+           motor artık baytlarını dışarı vermiyor bile (kimlikOzeti). */
+        const dosya = dogrulama.dosya;
         if (dosya) {
           const hedef = otomatikYol(projectId, anahtar);
           const { error: yuklemeHatasi } = await supabase.storage
@@ -244,6 +268,7 @@ export async function kaynakPdfleriniBul(
             durum = "erisilemedi";
             sorun = "depo";
             baslikEslesti = null;
+            hukum = null;
           } else {
             yol = hedef;
             yolBayti = dosya.bayt;
@@ -297,6 +322,12 @@ export async function kaynakPdfleriniBul(
         if (guncel) satirlar.push(guncel as KaynakPdfSatiri);
       }
       continue;
+    }
+    /* Sunucu hükmü (B32): yalnızca bu çağrının kendi yazdığı satıra,
+       kullanıcının RLS'ten geçen yazmasından SONRA. Hüküm yazılamazsa
+       satır hükümsüz kalır (doğrulandı sayılmaz); akış düşmez. */
+    if (sonuc.tur === "yazildi" && hukum && sonuc.satir) {
+      await hukmuYaz({ id: sonuc.satir.id, project_id: projectId, kunye_anahtari: anahtar, durum: sonuc.satir.durum, depo_yolu: sonuc.satir.depo_yolu }, hukum);
     }
     if (sonuc.satir) satirlar.push(sonuc.satir);
     /* Eskiden burada "önceki indirme" siliniyordu. Hazır olmayan satırın

@@ -93,3 +93,44 @@ test("sağlayıcı: anahtar ve iletişim yalnızca tanımlıysa eklenir; günlü
   assert.equal(crossrefKullaniciAjani("ArvoLab/1.0 (https://arvolab.example)", { ARVOLAB_API_ILETISIM: "ops@example.org" }), "ArvoLab/1.0 (https://arvolab.example; mailto:ops@example.org)");
   assert.equal(crossrefKullaniciAjani("ArvoLab/1.0", {}), "ArvoLab/1.0");
 });
+
+/* ---------- Faz 1B.1 §5: lisans doğru SÜRÜME bağlanır (B36) ---------- */
+
+const pdfBag = (url: string, surum?: string) => ({ URL: url, "content-type": "application/pdf", ...(surum ? { "content-version": surum } : {}), "intended-application": "unspecified" });
+const lis = (url: string, surum?: string, bas?: string) => ({ URL: url, ...(surum ? { "content-version": surum } : {}), ...(bas ? { start: { "date-time": bas } } : {}) });
+const BY = "https://creativecommons.org/licenses/by/4.0/";
+const SIMDI = new Date("2026-12-15");
+
+test("B36 — sürümü belirsiz Crossref bağlantısı başka sürümün lisansını almaz", () => {
+  // Eskiden: sürümsüz bağlantıya ilk uygun (vor) lisans aktarılıyordu.
+  const a = crossrefPdfAdaylari({ license: [lis(BY, "vor")], link: [pdfBag("https://pub.example/x.pdf")] }, SIMDI);
+  assert.deepEqual([a[0].lisans, a[0].surum], [null, null]);
+  // "unspecified" lisans bütün sürümlere uygulanır, ama PDF sürümü bilinmediği için karar yine verilemez (lisans.ts).
+  const b = crossrefPdfAdaylari({ license: [lis(BY, "unspecified")], link: [pdfBag("https://pub.example/x.pdf")] }, SIMDI);
+  assert.deepEqual([b[0].lisans, b[0].lisansSurumu, b[0].surum], [BY, "unspecified", null]);
+});
+
+test("B36 — AM lisansı VoR bağlantısına geçmez; kendi sürümüne geçer", () => {
+  const a = crossrefPdfAdaylari({ license: [lis(BY, "am")], link: [pdfBag("https://pub.example/vor.pdf", "vor"), pdfBag("https://pub.example/am.pdf", "am")] }, SIMDI);
+  assert.deepEqual(a.map((x) => [x.url, x.lisans, x.lisansSurumu]), [["https://pub.example/vor.pdf", null, null], ["https://pub.example/am.pdf", BY, "am"]]);
+});
+
+test("§5 — çelişen lisans kayıtları: lisans yok sayılır, not kanıta düşer", () => {
+  const a = crossrefPdfAdaylari({ license: [lis(BY, "vor"), lis("https://creativecommons.org/licenses/by-nc/4.0/", "unspecified")], link: [pdfBag("https://pub.example/vor.pdf", "vor")] }, SIMDI);
+  assert.equal(a[0].lisans, null);
+  assert.match(a[0].lisansNotu ?? "", /^celiskili_lisans/);
+  // Aynı adres iki kayıtta: çelişki değil.
+  const b = crossrefPdfAdaylari({ license: [lis(BY, "vor"), lis(BY, "unspecified")], link: [pdfBag("https://pub.example/vor.pdf", "vor")] }, SIMDI);
+  assert.equal(b[0].lisans, BY);
+});
+
+test("§5 — ileri tarihli ambargo lisansı ve TDM lisansı uygulanmaz", () => {
+  const a = crossrefPdfAdaylari({ license: [lis(BY, "vor", "2027-06-01T00:00:00Z"), lis(BY, "tdm")], link: [pdfBag("https://pub.example/vor.pdf", "vor")] }, SIMDI);
+  assert.equal(a[0].lisans, null);
+  // Ambargo bittikten sonra uygulanır.
+  const b = crossrefPdfAdaylari({ license: [lis(BY, "vor", "2027-06-01T00:00:00Z")], link: [pdfBag("https://pub.example/vor.pdf", "vor")] }, new Date("2027-07-01"));
+  assert.equal(b[0].lisans, BY);
+  // Metin madenciliği bağlantısı aday bile değildir.
+  const c = crossrefPdfAdaylari({ license: [lis(BY, "vor")], link: [{ ...pdfBag("https://api.pub.example/tdm.pdf", "vor"), "intended-application": "text-mining" }] }, SIMDI);
+  assert.equal(c.length, 0);
+});

@@ -28,19 +28,21 @@ import { baskinSinif, type AdayDenemesi, type Kanit, type SonucSinifi } from "./
     8. kullanım hakkı (lib/pdf-dogrulama/lisans.ts).
   Doğrulanan ilk adayda durur.
 
-  İKİ ÇIKTI, çünkü iki tüketici var:
-    - `sinif` + `dosya`: TAM doğrulama (kimlik + lisans). Verified Sources
-      arama sonuçları (sonraki faz) yalnızca bunu kullanacak (K1, K6).
-    - `kimlikDogrulanan`: kimliği doğrulanmış ama lisansı planlanan
-      kullanımı desteklemeyen ilk dosya. Mevcut otomatik indirme akışı
-      (app/actions/kaynak-pdf.ts) bugüne kadar lisansa bakmadan açık
-      erişimli PDF'i öğrencinin çalışmasına kaydediyordu; Faz 1B kapsamı
-      o akışa KİMLİK kapısı ekler, lisans kapısını eklemek bir ürün
-      kararıdır (Faz 1B raporu, açık karar). Lisansı uygun olmayan bir
-      dosya hiçbir zaman "dogrulandi" sınıfı almaz.
-  Kimliği doğrulanmış bir dosya elde edildikten sonra lisansı uygun
-  olmadığı BİLİNEN adaylar indirilmez (gereksiz trafik).
+  İKİ ÇIKTI:
+    - `sinif` + `dosya`: TAM doğrulama (kimlik + lisans). Depoya yazılabilen,
+      gösterilebilen ve ZIP'e girebilen TEK sonuç budur.
+    - `kimlikOzeti`: kimliği doğrulanmış ama kullanım hakkı uygun olmayan
+      ilk dosyanın ÖZETİ (SHA-256, adres, kanıt, lisans kararı) — BAYTLARI
+      YOK. Faz 1B'de burada baytlar da dönüyordu ve eylem
+      `dosya ?? kimlikDogrulanan` ile lisansı uygun olmayan PDF'i
+      öğrencinin çalışmasına yazıyordu. Ürün sahibi kararı D1
+      (15.12.2026): böyle bir dosya hiçbir depoya yazılmaz, gösterilmez,
+      ZIP'e girmez; doğrulama için bellekte işlenip bırakılır. Baytlar
+      tipte olmadığı için depolama yoluna girmesi derleme hatasıdır.
 */
+
+/** Doğrulama hükmünün hangi motor sürümüyle verildiği (DB'deki hükümle birlikte saklanır). */
+export const MOTOR_SURUMU = "1b.1";
 
 export type IndirFn = typeof guvenliIndir;
 export type AyristirFn = (bayt: Uint8Array, s: AyristirmaSecenegi) => Promise<AyristirmaSonucu>;
@@ -69,13 +71,16 @@ export type DogrulanmisDosya = {
   hak: KullanimHakki;
 };
 
-export type DogrulamaOlcumu = { disIstek: number; toplamBayt: number; indirmeMs: number[]; ayristirmaMs: number[] };
+/** Lisansı uygun olmayan dosyanın özeti: baytlar BİLEREK yok (D1). */
+export type KimlikOzeti = Omit<DogrulanmisDosya, "bayt">;
+
+export type DogrulamaOlcumu = { disIstek: number; toplamBayt: number; indirmeMs: number[]; ayristirmaMs: number[]; birim: number };
 
 export type DogrulamaSonucu = {
   sinif: SonucSinifi;
   denemeler: AdayDenemesi[];
   dosya: DogrulanmisDosya | null;
-  kimlikDogrulanan: DogrulanmisDosya | null;
+  kimlikOzeti: KimlikOzeti | null;
   olcum: DogrulamaOlcumu;
   /** Bizim tarafımızdaki beklenmeyen bir hata görüldü mü (log ve "beklenmeyen" sayacı için). */
   beklenmeyen: boolean;
@@ -124,30 +129,48 @@ export async function pdfDogrula(g: DogrulamaGirdisi): Promise<DogrulamaSonucu> 
   const bekle = g.bekle ?? ((ms: number) => new Promise<void>((coz) => setTimeout(coz, ms)));
   const indirmeUst = g.indirmeUstSureMs ?? INDIRME_UST;
   const ayristirmaUst = g.ayristirmaUstSureMs ?? AYRISTIRMA_UST;
-  const olcum: DogrulamaOlcumu = { disIstek: 0, toplamBayt: 0, indirmeMs: [], ayristirmaMs: [] };
+  const olcum: DogrulamaOlcumu = { disIstek: 0, toplamBayt: 0, indirmeMs: [], ayristirmaMs: [], birim: 0 };
   const denemeler: AdayDenemesi[] = [];
   let dosya: DogrulanmisDosya | null = null;
-  let kimlikDogrulanan: DogrulanmisDosya | null = null;
+  let kimlikOzeti: KimlikOzeti | null = null;
   let beklenmeyen = false;
 
-  const indirIsi = async (url: string): Promise<Indirilen> => {
+  /*
+    KULLANICI BÜTÇESİ (Faz 1B.1): HER dış deneme bir birim — ilk deneme,
+    429/5xx sonrası yeniden deneme ve aynı PDF'i başka bir kullanıcının
+    süren indirmesine BİRLEŞEN istek (birleşen kullanıcı da sonucu alır;
+    bütçesi doluysa almaz). Eskiden birim yalnızca ortak işi başlatan
+    kullanıcıdan ve yalnızca ilk denemede düşüyordu.
+  */
+  const birimIste = async (): Promise<void> => {
     const birim = await g.birimAl();
     if (birim === "doldu") throw new DenemeHatasi("islem_siniri", "kullanici_butcesi", 0);
     if (birim === "ariza") throw new DenemeHatasi("islem_siniri", "sayac_arizasi", 0);
+    olcum.birim++;
+  };
+
+  // Ortak iş: yalnızca ORTAK sinyali kullanır (bir kullanıcının bütçesi başkasının indirmesini kesmez).
+  const indirIsi = (url: string) => async (ortakSinyal: AbortSignal): Promise<Indirilen> => {
     let istek = 0;
     for (let tur = 0; tur < 2; tur++) {
+      if (tur > 0) await birimIste();
       const sure = g.butce.sinirla(indirmeUst);
       if (sure <= 0) throw new DenemeHatasi("islem_siniri", "sure_butcesi", istek);
       const bas = Date.now();
       istek++;
       try {
-        const r = await indir(url, PDF_EN_FAZLA_BAYT, { sinyal: g.butce.sinyal(), sureMs: sure });
+        const r = await indir(url, PDF_EN_FAZLA_BAYT, {
+          sinyal: ortakSinyal,
+          sureMs: sure,
+          adimOncesi: (u) => g.sinirlayici.istekIzni(u.toString()),
+        });
         return { bayt: r.bayt, tur: r.tur, sonAdres: r.sonAdres, ms: Date.now() - bas, istek };
       } catch (h) {
         if (!(h instanceof IndirmeHatasi)) throw h;
         const { sinif, neden } = indirmeHatasiSinifi(h, g.butce.doldu());
         const d = h.httpDurum ?? 0;
-        const alan = `pdf-alan:${alanAdi(url)}`;
+        // Bekletme, hatanın GELDİĞİ alan adına (yönlendirme sonrası hedef olabilir).
+        const alan = `pdf-alan:${alanAdi(h.adres ?? url)}`;
         if (d === 429) {
           const ra = retryAfterMs(h.retryAfter);
           if (tur === 0 && ra !== null && ra <= 5_000 && g.butce.kalan() > ra + 3_000) {
@@ -165,7 +188,7 @@ export async function pdfDogrula(g: DogrulamaGirdisi): Promise<DogrulamaSonucu> 
         } else if (d >= 500) {
           await g.sinirlayici.bekletmeIsaretle(alan, ALAN_BEKLETME_5XX);
         } else if (d === 401 || d === 403 || d === 451) {
-          await g.sinirlayici.bekletmeIsaretle(adresEngelAnahtari(url), ADRES_ENGELI);
+          await g.sinirlayici.bekletmeIsaretle(adresEngelAnahtari(h.adres ?? url), ADRES_ENGELI);
         }
         throw new DenemeHatasi(sinif, neden, istek, d || undefined);
       }
@@ -174,8 +197,9 @@ export async function pdfDogrula(g: DogrulamaGirdisi): Promise<DogrulamaSonucu> 
   };
 
   for (const aday of g.adaylar) {
-    const hak = kullanimHakki(aday.lisans, aday.lisansSurumu);
-    if (kimlikDogrulanan && hak.karar !== "uygun") continue;
+    const hak = kullanimHakki(aday.lisans, aday.lisansSurumu, aday.surum);
+    // Kimlik zaten doğrulandıysa lisansı uygun olmadığı BİLİNEN aday indirilmez (gereksiz trafik).
+    if (kimlikOzeti && hak.karar !== "uygun") continue;
     if (g.butce.doldu()) {
       denemeler.push({ url: aday.url, sinif: "islem_siniri", neden: "sure_butcesi", kanitlar: [] });
       break;
@@ -185,7 +209,8 @@ export async function pdfDogrula(g: DogrulamaGirdisi): Promise<DogrulamaSonucu> 
     ];
     let indirilen: Indirilen;
     try {
-      indirilen = await g.sinirlayici.calistir(aday.url, () => indirIsi(aday.url), { beklemeMs: g.butce.kalan(), sinyal: g.butce.sinyal() });
+      await birimIste();
+      indirilen = await g.sinirlayici.calistir(aday.url, indirIsi(aday.url), { beklemeMs: g.butce.kalan(), sinyal: g.butce.sinyal() });
     } catch (h) {
       if (h instanceof DenemeHatasi) {
         olcum.disIstek += h.istek;
@@ -194,8 +219,9 @@ export async function pdfDogrula(g: DogrulamaGirdisi): Promise<DogrulamaSonucu> 
         continue;
       }
       if (h instanceof SinirHatasi) {
-        const sinif: SonucSinifi = h.tur === "engel" ? "erisim_engeli" : h.tur === "kuyruk" ? "islem_siniri" : "gecici_hata";
+        const sinif: SonucSinifi = h.tur === "engel" ? "erisim_engeli" : h.tur === "kuyruk" || h.tur === "iptal" ? "islem_siniri" : "gecici_hata";
         denemeler.push({ url: aday.url, sinif, neden: `sinir_${h.tur}`, kanitlar });
+        if (h.tur === "iptal") break;
         continue;
       }
       beklenmeyen = true;
@@ -231,17 +257,17 @@ export async function pdfDogrula(g: DogrulamaGirdisi): Promise<DogrulamaSonucu> 
       denemeler.push({ ...ortak, sha256: bayt.sha256, ayristirmaMs: a.ms, sinif: kimlik.sinif, neden: kimlik.neden, kanitlar: tumKanit });
       continue;
     }
-    const aday1: DogrulanmisDosya = { bayt: indirilen.bayt, sha256: bayt.sha256, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
     const hakKaniti: Kanit = { ad: "kullanim_hakki", sonuc: hak.karar === "uygun" ? "gecti" : "kaldi", ayrinti: `${hak.sinif}${hak.surum ? ` ${hak.surum}` : ""}: ${hak.karar}` };
     if (hak.karar !== "uygun") {
-      kimlikDogrulanan ??= aday1;
+      // D1: yalnızca özet tutulur; baytlar bu döngü adımıyla birlikte bırakılır.
+      kimlikOzeti ??= { sha256: bayt.sha256, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
       denemeler.push({ ...ortak, sha256: bayt.sha256, ayristirmaMs: a.ms, sinif: "kullanim_hakki_dogrulanamadi", neden: `lisans_${hak.karar}`, kanitlar: [...tumKanit, hakKaniti] });
       continue;
     }
-    dosya = aday1;
-    kimlikDogrulanan ??= aday1;
+    dosya = { bayt: indirilen.bayt, sha256: bayt.sha256, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
+    kimlikOzeti ??= { sha256: bayt.sha256, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
     denemeler.push({ ...ortak, sha256: bayt.sha256, ayristirmaMs: a.ms, sinif: "dogrulandi", neden: kimlik.neden, kanitlar: [...tumKanit, hakKaniti] });
     break;
   }
-  return { sinif: dosya ? "dogrulandi" : baskinSinif(denemeler), denemeler, dosya, kimlikDogrulanan, olcum, beklenmeyen };
+  return { sinif: dosya ? "dogrulandi" : baskinSinif(denemeler), denemeler, dosya, kimlikOzeti, olcum, beklenmeyen };
 }

@@ -48,6 +48,8 @@ export type PdfAdayi = {
   /** Konumun açılış (yayıncı / arşiv) sayfası, PDF'ten AYRI. */
   acilisSayfasi: string | null;
   kaynakAdi: string | null;
+  /** Lisans eşlemesindeki çelişki ya da belirsizlik notu (kanıt için). */
+  lisansNotu?: string | null;
 };
 
 export const EN_FAZLA_ADAY = 5;
@@ -124,19 +126,32 @@ const OKUYUCU_AMACLARI = new Set(["unspecified", "syndication"]);
   "am" lisansı yayınlanmış sürümün PDF'ine uygulanamaz. "tdm" lisansı
   okuyucuya sunma hakkı vermez, eşlenmez. Başlangıç tarihi gelecekte olan
   (ambargolu) lisans da yok sayılır.
+
+  Faz 1B.1 düzeltmeleri:
+    - Sürümü BELİRSİZ bağlantıya (content-version yok/unspecified) yalnızca
+      "unspecified" lisans uygulanır; eskiden ilk uygun lisans (vor ya da am)
+      aktarılıyordu.
+    - Aynı sürüme uygulanan birden çok FARKLI lisans çelişkidir: lisans yok
+      sayılır (karar "doğrulanamadı"), çelişki `lisansNotu`na yazılır.
+    - `lisansSurumu` artık bağlantının değil, eşlenen LİSANS kaydının sürümü.
 */
 export function crossrefPdfAdaylari(kayit: unknown, simdi: Date = new Date()): PdfAdayi[] {
   const m = (kayit ?? {}) as Record<string, unknown>;
   const lisanslar = (Array.isArray(m.license) ? m.license : []) as CrossrefLisansi[];
-  const gecerliLisans = (surum: string | null): string | null => {
-    const uygun = lisanslar.find((l) => {
-      const ls = metin(l["content-version"]);
+  const gecerliLisans = (baglantiSurumu: string | null): { url: string | null; surum: string | null; not: string | null } => {
+    const uygun = lisanslar.filter((l) => {
+      const ls = metin(l["content-version"]) ?? "unspecified";
       if (ls === "tdm") return false;
-      if (surum && ls && ls !== "unspecified" && ls !== surum) return false;
       const bas = Date.parse(String(l.start?.["date-time"] ?? ""));
-      return !(Number.isFinite(bas) && bas > simdi.getTime());
+      if (Number.isFinite(bas) && bas > simdi.getTime()) return false;
+      if (ls === "unspecified") return true;
+      return baglantiSurumu !== null && ls === baglantiSurumu;
     });
-    return uygun ? adres(uygun.URL) : null;
+    const adresler = [...new Set(uygun.map((l) => adres(l.URL)).filter((u): u is string => Boolean(u)))];
+    if (!adresler.length) return { url: null, surum: null, not: null };
+    if (adresler.length > 1) return { url: null, surum: null, not: `celiskili_lisans: ${adresler.slice(0, 3).join(" | ")}` };
+    const secilen = uygun.find((l) => adres(l.URL) === adresler[0])!;
+    return { url: adresler[0], surum: metin(secilen["content-version"]) ?? "unspecified", not: null };
   };
   const baglantilar = (Array.isArray(m.link) ? m.link : []) as CrossrefBaglantisi[];
   const adaylar = baglantilar.flatMap((b): PdfAdayi[] => {
@@ -144,9 +159,11 @@ export function crossrefPdfAdaylari(kayit: unknown, simdi: Date = new Date()): P
     const tur = metin(b["content-type"])?.toLowerCase();
     const amac = metin(b["intended-application"])?.toLowerCase() ?? "unspecified";
     if (!url || tur !== "application/pdf" || !OKUYUCU_AMACLARI.has(amac)) return [];
-    const ls = metin(b["content-version"]);
-    const surum: YayinSurumu | null = ls === "vor" ? "publishedVersion" : ls === "am" ? "acceptedVersion" : null;
-    return [{ url, saglayici: "crossref", konumTuru: "crossref_link", dogrudanPdf: true, lisans: gecerliLisans(ls), lisansSurumu: ls, surum, acilisSayfasi: null, kaynakAdi: null }];
+    const bs = metin(b["content-version"]);
+    const baglantiSurumu = bs === "vor" || bs === "am" ? bs : null;
+    const surum: YayinSurumu | null = baglantiSurumu === "vor" ? "publishedVersion" : baglantiSurumu === "am" ? "acceptedVersion" : null;
+    const l = gecerliLisans(baglantiSurumu);
+    return [{ url, saglayici: "crossref", konumTuru: "crossref_link", dogrudanPdf: true, lisans: l.url, lisansSurumu: l.surum, surum, acilisSayfasi: null, kaynakAdi: null, lisansNotu: l.not }];
   });
   return tekillestir(adaylar);
 }

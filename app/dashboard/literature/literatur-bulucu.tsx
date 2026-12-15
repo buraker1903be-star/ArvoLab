@@ -201,7 +201,7 @@ export default function LiteraturBulucu({
       let durum: MakalePdfDurumu = pdfId ? "bulundu" : "araniyor";
       let adres: string | null = null;
       if (!pdfId) {
-        const sonuc = await kaynakPdfleriniBul(projeId, [{ kunye: aramaKunyesi(kayit), doi: kayit.doi }]).catch(() => null);
+        const sonuc = await kaynakPdfleriniBul(projeId, [{ kunye: aramaKunyesi(kayit), doi: kayit.doi, openAlexId: kayit.openAlexId ?? null }]).catch(() => null);
         ({ durum, pdfId, adres } = pdfAramaDurumu(sonuc));
         if (pdfId) await pdfKaynaginiBagla({ projectId: projeId, pdfId, kaynakId: alim.kaynakId }).catch(() => undefined);
       }

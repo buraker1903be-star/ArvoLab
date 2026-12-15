@@ -69,12 +69,15 @@ export class IndirmeHatasi extends Error {
   readonly neden: IndirmeNedeni | null;
   readonly httpDurum: number | null;
   readonly retryAfter: string | null;
-  constructor(mesaj: string, ayrinti: { neden?: IndirmeNedeni; httpDurum?: number; retryAfter?: string | null } = {}) {
+  /** Hatanın geldiği adres (yönlendirme sonrası olabilir): bekletme bu alan adına yazılır. */
+  readonly adres: string | null;
+  constructor(mesaj: string, ayrinti: { neden?: IndirmeNedeni; httpDurum?: number; retryAfter?: string | null; adres?: string | null } = {}) {
     super(mesaj);
     this.name = "IndirmeHatasi";
     this.neden = ayrinti.neden ?? null;
     this.httpDurum = ayrinti.httpDurum ?? null;
     this.retryAfter = ayrinti.retryAfter ?? null;
+    this.adres = ayrinti.adres ?? null;
   }
 }
 
@@ -118,6 +121,13 @@ export type IndirmeSecenegi = {
   sinyal?: AbortSignal;
   /** Bu indirmenin üst süresi (ms); verilmezse 20 sn. Kalan bütçeden büyük olmamalı. */
   sureMs?: number;
+  /**
+   * Her istekten (ilk istek ve HER yönlendirme adımı) önce çağrılır.
+   * Faz 1B.1: yönlendirmenin hedef alan adı da hız sınırından ve
+   * bekletmeden geçsin diye (motor AlanSinirlayici.istekIzni'ni verir).
+   * Fırlatırsa istek gönderilmez ve hata olduğu gibi yukarı çıkar.
+   */
+  adimOncesi?: (url: URL) => Promise<void>;
   /**
    * YALNIZCA TESTLER İÇİN: çözümleyici, iç ağ yüklemi, port serbestliği ve
    * taşıma katmanı. Uygulama kodu bunları vermez; adresler kullanıcıdan
@@ -224,6 +234,7 @@ export async function guvenliIndir(
       if (isIP(ad) && icAgMi(ad)) throw new IndirmeHatasi("İç ağ adresi.", { neden: "guvenlik" });
     }
     if (sinyal.aborted) throw new IndirmeHatasi("Zaman aşımı.", { neden: "zaman" });
+    if (secenek?.adimOncesi) await secenek.adimOncesi(url);
     let yanit: Response;
     try {
       yanit = await tasima(url, {
@@ -252,7 +263,7 @@ export async function guvenliIndir(
     }
     if (!yanit.ok) {
       void yanit.body?.cancel().catch(() => undefined);
-      throw new IndirmeHatasi(`HTTP ${yanit.status}`, { neden: "http", httpDurum: yanit.status, retryAfter: yanit.headers.get("retry-after") });
+      throw new IndirmeHatasi(`HTTP ${yanit.status}`, { neden: "http", httpDurum: yanit.status, retryAfter: yanit.headers.get("retry-after"), adres: url.toString() });
     }
     let bayt: Uint8Array;
     try {

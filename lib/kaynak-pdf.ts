@@ -129,9 +129,16 @@ export function aranacakMi(durum: DogrulamaDurumu | null | undefined, doi: strin
 */
 export type PdfBaslangici = "ertele" | "kayit_yok" | "bulunamadi" | "ara";
 
-export function pdfBaslangicKarari(durum: DogrulamaDurumu | null | undefined, doi: string | null | undefined): PdfBaslangici {
-  if (durum === "ulasilamadi" && !doi) return "ertele";
+/*
+  Faz 1B.1 (§8): DOI'si olmayan ama OpenAlex kimliği bilinen künye de
+  aranır ("ara"); kimliğin biçimi çağıran tarafta sınanmış olmalı
+  (lib/pdf-dogrulama/doisiz.ts → openAlexKimligi) ve sunucu kaydın künyeye
+  ait olduğunu ayrıca doğrular (kunyeEserUyumu).
+*/
+export function pdfBaslangicKarari(durum: DogrulamaDurumu | null | undefined, doi: string | null | undefined, openAlexId: string | null = null): PdfBaslangici {
+  if (durum === "ulasilamadi" && !doi && !openAlexId) return "ertele";
   if (durum === "not_found") return "kayit_yok";
+  if (!doi && openAlexId) return "ara";
   return aranacakMi(durum, doi) ? "ara" : "bulunamadi";
 }
 
@@ -178,14 +185,18 @@ export function pdfHazirMi(durum: PdfDurumu | null | undefined): boolean {
                    (Verified Sources, Faz 1B, 15.12.2026: eskiden otomatik
                    indirilen PDF hiçbir kimlik denetiminden geçmeden
                    kaydediliyordu)
+    - lisans:      PDF bu yayına ait ama kullanım hakkı doğrulanamadı (NC,
+                   other-oa, lisanssız, yayınevine özgü ya da başka sürümün
+                   lisansı). Dosya KAYDEDİLMEZ (ürün sahibi kararı D1, Faz
+                   1B.1; Faz 1B'de bu dosya da kaydediliyordu).
 */
-export type IndirmeSorunu = "erisim" | "pdf_degil" | "kimlik" | "depo" | "beklenmeyen";
+export type IndirmeSorunu = "erisim" | "pdf_degil" | "kimlik" | "lisans" | "depo" | "beklenmeyen";
 export type IndirmeSorunlari = Record<IndirmeSorunu, number>;
-export const bosIndirmeSorunlari = (): IndirmeSorunlari => ({ erisim: 0, pdf_degil: 0, kimlik: 0, depo: 0, beklenmeyen: 0 });
+export const bosIndirmeSorunlari = (): IndirmeSorunlari => ({ erisim: 0, pdf_degil: 0, kimlik: 0, lisans: 0, depo: 0, beklenmeyen: 0 });
 
 /* Bir künyenin birden çok adayı olabilir: en ağır neden sayılır (bizim
    sorunumuz, karşı tarafınkini örtmesin). */
-const SORUN_AGIRLIGI: Record<IndirmeSorunu, number> = { erisim: 1, pdf_degil: 2, kimlik: 2.5, depo: 3, beklenmeyen: 4 };
+const SORUN_AGIRLIGI: Record<IndirmeSorunu, number> = { erisim: 1, pdf_degil: 2, kimlik: 2.5, lisans: 2.6, depo: 3, beklenmeyen: 4 };
 export function agirSorun(onceki: IndirmeSorunu | null, yeni: IndirmeSorunu): IndirmeSorunu {
   return onceki && SORUN_AGIRLIGI[onceki] >= SORUN_AGIRLIGI[yeni] ? onceki : yeni;
 }
@@ -195,6 +206,7 @@ export function sorunlariTopla(a: IndirmeSorunlari, b: Partial<IndirmeSorunlari>
     erisim: a.erisim + (b?.erisim ?? 0),
     pdf_degil: a.pdf_degil + (b?.pdf_degil ?? 0),
     kimlik: a.kimlik + (b?.kimlik ?? 0),
+    lisans: a.lisans + (b?.lisans ?? 0),
     depo: a.depo + (b?.depo ?? 0),
     beklenmeyen: a.beklenmeyen + (b?.beklenmeyen ?? 0),
   };
@@ -226,6 +238,15 @@ export function indirmeSorunuBildirimleri(s: IndirmeSorunlari): { tur: "error" |
       metin: {
         tr: `${s.kimlik} kaynak için bulunan PDF bu kaynağa ait olduğu doğrulanamadığı için kaydedilmedi (başka bir yayın, yalnızca özet ya da okunamayan dosya). "Kaynağa git" ile açıp doğru PDF'i kendiniz yükleyebilirsiniz.`,
         en: `For ${s.kimlik} ${s.kimlik === 1 ? "source" : "sources"}, the PDF found wasn't saved because it couldn't be verified as that source (a different publication, an abstract only, or an unreadable file). Open it with "Go to source" and upload the correct PDF yourself.`,
+      },
+    });
+  }
+  if (s.lisans) {
+    bildirimler.push({
+      tur: "info",
+      metin: {
+        tr: `${s.lisans} kaynağın PDF'i bulundu ama açık lisansı ArvoLab'de saklamaya ve göstermeye izin verdiği doğrulanamadığı için kaydedilmedi. "Kaynağa git" ile yayıncının sayfasında okuyabilirsiniz.`,
+        en: `For ${s.lisans} ${s.lisans === 1 ? "source" : "sources"}, a PDF was found but wasn't saved because its license couldn't be verified to allow storing and showing it in ArvoLab. Use "Go to source" to read it on the publisher's page.`,
       },
     });
   }

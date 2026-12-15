@@ -1,19 +1,16 @@
 // PDF doğrulama statüsü istemciden taklit edilebilir mi? (Verified Sources
 // Faz 1B, kabul senaryosu B32, 15.12.2026.)
 //
-// Faz 1B veritabanını DEĞİŞTİRMEDİ (migration yok). Doğrulama sonucu
-// mevcut sütunlara eşlenerek yazılıyor (lib/pdf-dogrulama/esleme.ts):
-// durum = 'indirildi' ve baslik_eslesti = true. Bu test bugünkü durumu
-// SABİTLER — korunanı da, korunmayanı da:
-//   korunan  : başka kullanıcı/kurum yazamaz (RLS); yol çalışmanın klasörü
-//              dışına çıkamaz; dosyasız 'indirildi' olamaz.
-//   AÇIK     : çalışmaya yazabilen kullanıcı PostgREST'e doğrudan giderek
-//              kendi satırına durum='indirildi', baslik_eslesti=true
-//              yazabilir; "sistem doğruladı" ile "kullanıcı yazdı" DB'de
-//              ayırt edilemez. Öneri (uygulanmadı, onay bekliyor):
-//              ~/kanit/arvolab-verified-sources/faz-1b/ altındaki migration
-//              önerisi — doğrulama sütunları yalnızca service_role'e açık.
-// Öneri uygulanınca "AÇIK" testi tersine dönmeli (reddedilir).
+// Faz 1B'de veritabanı değişmemişti ve bu dosya bir AÇIĞI sabitliyordu:
+// çalışmaya yazabilen kullanıcı PostgREST'e doğrudan giderek kendi
+// satırına durum='indirildi', baslik_eslesti=true yazabiliyor, "sistem
+// doğruladı" ile "kullanıcı yazdı" ayırt edilemiyordu.
+//
+// Faz 1B.1 (migration 20261215091025): doğrulama hükmü AYRI sütunlarda ve
+// yalnızca service_role yazabiliyor (ayrıntı ve B38–B40, B42:
+// tests/db/kaynak-pdf-dogrulama-hukmu.test.mjs). Eski sütunlar
+// kullanıcıya açık kalıyor (elle yükleme akışı onları kullanıyor) ama
+// artık doğrulama anlamı taşımıyor. Aşağıdaki son test tersine döndü.
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
 import { islem, reddedilir, rol, veritabani } from "./ortam.mjs";
@@ -68,15 +65,16 @@ test("B32 korunan: dosyasız 'indirildi' ve klasör dışı yol taklit edilemez"
     await reddedilir(db, EKLE, [TEZ, OGRENCI, "b", "indirildi", `${OGRENCI}/baska/x.pdf`, true], /check constraint/);
   }));
 
-test("B32 BİLİNEN AÇIK (Faz 1C migration önerisi): sahibi kendi satırına 'indirildi + baslik_eslesti=true' yazabiliyor", () =>
+test("B32 KAPANDI (Faz 1B.1): sahibi eski sütunlara 'indirildi + baslik_eslesti=true' yazabilir ama DOĞRULANMIŞ hüküm yazamaz", () =>
   islem(db, async () => {
     await tohum();
     await rol(db, "authenticated", OGRENCI);
     await db.query(EKLE, [TEZ, OGRENCI, "yilmaz 2021", "bulunamadi", null, false]);
     const r = await db.query(
-      `update public.kaynak_pdfleri set durum = 'indirildi', depo_yolu = $1, baslik_eslesti = true where kunye_anahtari = 'yilmaz 2021' returning baslik_eslesti`,
+      `update public.kaynak_pdfleri set durum = 'indirildi', depo_yolu = $1, baslik_eslesti = true where kunye_anahtari = 'yilmaz 2021' returning dogrulama_sinifi, pdf_sha256`,
       [`${TEZ}/kaynak-pdf/sahte.pdf`],
     );
-    // Bugün GEÇİYOR. Migration önerisi uygulanınca bu satır reddedilir olmalı.
-    assert.deepEqual(r.rows, [{ baslik_eslesti: true }]);
+    // Eski sütunlar yazıldı; hüküm boş: bu satır "sistem doğruladı" sayılmaz.
+    assert.deepEqual(r.rows, [{ dogrulama_sinifi: null, pdf_sha256: null }]);
+    await reddedilir(db, `update public.kaynak_pdfleri set dogrulama_sinifi = 'dogrulandi' where kunye_anahtari = 'yilmaz 2021'`, [], /permission denied/);
   }));

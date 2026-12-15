@@ -4,6 +4,7 @@ import { IndirmeHatasi } from "@/lib/guvenli-indir";
 import type { BeklenenYayin, PdfAdayi } from "@/lib/pdf-dogrulama/adaylar";
 import { SureButcesi } from "@/lib/pdf-dogrulama/butce";
 import { mevcutDurumaEsle } from "@/lib/pdf-dogrulama/esleme";
+import { hukumKur, yayinKimligi } from "@/lib/pdf-dogrulama/hukum";
 import { indirmeHatasiSinifi, pdfDogrula, type DogrulamaGirdisi, type IndirFn } from "@/lib/pdf-dogrulama/motor";
 import { AlanSinirlayici, type PaylasimliSayac } from "@/lib/pdf-dogrulama/sinir";
 import { makalePdf } from "./yardimci/pdf-uret";
@@ -91,7 +92,9 @@ test("B18/B13 — kimliği doğru ama lisansı belirsiz PDF 'dogrulandi' olmaz; 
   const r = await pdfDogrula(girdi([aday("https://i.example/a.pdf", "other-oa"), aday("https://j.example/b.pdf", null)], async (u) => tamam(DOGRU, u)));
   assert.equal(r.sinif, "kullanim_hakki_dogrulanamadi");
   assert.equal(r.dosya, null);
-  assert.equal(r.kimlikDogrulanan?.sonAdres, "https://i.example/a.pdf");
+  assert.equal(r.kimlikOzeti?.sonAdres, "https://i.example/a.pdf");
+  // D1: lisans reddinde baytlar motordan hiç çıkmaz.
+  assert.equal((r.kimlikOzeti as Record<string, unknown> | null)?.["bayt"], undefined);
   // İkinci aday lisansı bilinmediği için kimlik doğrulandıktan sonra indirilmedi (gereksiz trafik yok).
   assert.equal(r.denemeler.length, 1);
   const r2 = await pdfDogrula(girdi([aday("https://i.example/a.pdf", "cc-by-nc"), aday("https://k.example/c.pdf", "cc-by")], async (u) => tamam(DOGRU, u)));
@@ -126,9 +129,12 @@ test("B22 — alan adı başına 1, toplam 4 eşzamanlı indirme; paylaşımlı 
   await uzun;
   // Paylaşımlı sayaç "hayır" derse istek dışarı çıkmaz; sayaç arızasında süreç içi sınırla devam (açık).
   const hayir: PaylasimliSayac = { vur: async () => false, bekletmeYaz: async () => {}, bekletmeOku: async () => null };
-  await assert.rejects(new AlanSinirlayici({ paylasimli: hayir }).calistir("https://y.example/a.pdf", async () => 1, { beklemeMs: 100 }), (e: Error & { tur?: string }) => e.tur === "alan_sinir");
+  // Faz 1B.1: sayaç calistir'in başında bir kez değil, HER dış istekte (istekIzni) sorulur — motor ve guvenliIndir'in yönlendirme adımı çağırır.
+  await assert.rejects(new AlanSinirlayici({ paylasimli: hayir }).istekIzni("https://y.example/a.pdf"), (e: Error & { tur?: string }) => e.tur === "alan_sinir");
   const arizali: PaylasimliSayac = { vur: async () => { throw new Error("db"); }, bekletmeYaz: async () => { throw new Error("db"); }, bekletmeOku: async () => { throw new Error("db"); } };
-  assert.equal(await new AlanSinirlayici({ paylasimli: arizali }).calistir("https://y.example/a.pdf", async () => 7, { beklemeMs: 100 }), 7);
+  const arizaliSinir = new AlanSinirlayici({ paylasimli: arizali });
+  await arizaliSinir.istekIzni("https://y.example/a.pdf");
+  assert.equal(await arizaliSinir.calistir("https://y.example/a.pdf", async () => 7, { beklemeMs: 100 }), 7);
   // Başka örneğin (Vercel) yazdığı bekletme bu örnekte de geçerli.
   const ortak: PaylasimliSayac = { vur: async () => true, bekletmeYaz: async () => {}, bekletmeOku: async (k) => (k === "pdf-alan:x.example" ? Date.now() + 60_000 : null) };
   await assert.rejects(new AlanSinirlayici({ paylasimli: ortak }).calistir("https://x.example/a.pdf", async () => 1, { beklemeMs: 100 }), (e: Error & { tur?: string }) => e.tur === "bekletme");
@@ -191,4 +197,56 @@ test("B16 — eşleme: yanlış yayın 'bulunamadi/kimlik', HTML 'erisilemedi/pd
   assert.ok(e.yaz && e.durum === "erisilemedi" && e.sorun === "pdf_degil");
   const yok = await pdfDogrula(girdi([], async (u) => tamam(DOGRU, u)));
   assert.deepEqual([yok.sinif, mevcutDurumaEsle(yok)], ["aday_yok", { yaz: true, durum: "bulunamadi", sorun: null, kaynakAdres: null, baslikEslesti: null }]);
+});
+
+/*
+  B33/B34 (Faz 1B.1, ürün sahibi kararı D1/D2). Faz 1B'de eşleme
+  `dosya ?? kimlikDogrulanan` kullanıyordu: kimliği doğru ama lisansı NC
+  ya da belirsiz PDF "indirildi" diye depoya yazılıyordu. Burada üç kat
+  sabitlenir: motor baytı dışarı vermez, eşleme "indirildi" demez, hüküm
+  "dogrulandi" ve SHA sütunu üretmez.
+*/
+for (const [ad, lisans] of [["B33 belirsiz lisans (other-oa)", "other-oa"], ["B33 lisans yok", null], ["B33 yayınevine özgü", "publisher-specific-oa"], ["B34 NC", "cc-by-nc"], ["B34 NC-ND", "cc-by-nc-nd"]] as const) {
+  test(`${ad} — kimliği doğru PDF hiçbir depoya gitmez, doğrulandı sayılmaz`, async () => {
+    const r = await pdfDogrula(girdi([aday("https://lisans.example/a.pdf", lisans)], async (u) => tamam(DOGRU, u)));
+    assert.equal(r.sinif, "kullanim_hakki_dogrulanamadi");
+    assert.equal(r.dosya, null);
+    assert.ok(r.kimlikOzeti, "kimlik özeti kanıt için kalır");
+    assert.equal("bayt" in (r.kimlikOzeti as object), false);
+    const e = mevcutDurumaEsle(r);
+    assert.deepEqual(e, { yaz: true, durum: "bulunamadi", sorun: "lisans", kaynakAdres: "https://lisans.example/a.pdf", baslikEslesti: null });
+    const h = hukumKur(BEKLENEN, r)!;
+    assert.equal(h.dogrulama_sinifi, "kullanim_hakki_dogrulanamadi");
+    assert.equal(h.pdf_sha256, null);
+    assert.notEqual(h.lisans_karari, "uygun");
+    assert.equal((h.dogrulama_kanit as { depolandi: boolean }).depolandi, false);
+  });
+}
+
+test("B33/B34 — lisans reddi geçici hata, kimlik uyuşmazlığı ve 'PDF yok' ile karışmaz", async () => {
+  const lisans = mevcutDurumaEsle(await pdfDogrula(girdi([aday("https://l.example/a.pdf", "cc-by-nc")], async (u) => tamam(DOGRU, u))));
+  const gecici = mevcutDurumaEsle(await pdfDogrula(girdi([aday("https://g.example/a.pdf")], async () => { throw hata(500); })));
+  const kimlik = mevcutDurumaEsle(await pdfDogrula(girdi([aday("https://k.example/a.pdf")], async (u) => tamam(YANLIS, u))));
+  const yok = mevcutDurumaEsle(await pdfDogrula(girdi([], async () => { throw new Error("çağrılmamalı"); })));
+  const sorunlar = [lisans, gecici, kimlik, yok].map((e) => (e.yaz ? e.sorun : "yazilmaz"));
+  assert.deepEqual(sorunlar, ["lisans", "erisim", "kimlik", null]);
+});
+
+test("B32 — hüküm yükü: doğrulandı yalnızca dosyayla; SHA, kimlik, lisans, sürüm, motor sürümü, zaman", async () => {
+  const r = await pdfDogrula(girdi([aday("https://ok.example/a.pdf")], async (u) => tamam(DOGRU, u)));
+  const h = hukumKur(BEKLENEN, r, new Date("2026-12-15T10:00:00Z"))!;
+  assert.equal(h.dogrulama_sinifi, "dogrulandi");
+  assert.equal(h.pdf_sha256, r.dosya!.sha256);
+  assert.equal(h.yayin_kimligi, "doi:10.1234/scr.2021.5");
+  assert.deepEqual([h.lisans, h.lisans_karari, h.yayin_surumu, h.motor_surumu, h.dogrulandi_at], ["cc-by", "uygun", "publishedVersion", "1b.1", "2026-12-15T10:00:00.000Z"]);
+  const bildirim = (h.dogrulama_kanit as { dosya: { hak: { bildirim: { atif: boolean; lisansAdi: string } } } }).dosya.hak.bildirim;
+  assert.equal(bildirim.atif, true);
+  // Kanıt sınırlı: 64 KB kısıtının çok altında.
+  assert.ok(JSON.stringify(h.dogrulama_kanit).length < 16_000);
+  // Bütçe/sayaç dolduysa hüküm yok; kimliksiz yayına hüküm yok.
+  assert.equal(hukumKur(BEKLENEN, { ...r, sinif: "islem_siniri", dosya: null }), null);
+  assert.equal(yayinKimligi({ ...BEKLENEN, doi: null, openAlexId: "https://openalex.org/W123" }), "openalex:W123");
+  assert.equal(yayinKimligi({ ...BEKLENEN, doi: null, openAlexId: "X1; drop" }), null);
+  // Dosyasız "dogrulandi" sonucu (olmaması gereken durum) doğrulandı hükmü üretmez.
+  assert.notEqual(hukumKur(BEKLENEN, { ...r, dosya: null })!.dogrulama_sinifi, "dogrulandi");
 });

@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { Semafor } from "./sinir";
 
 /*
   SINIRLI PDF AYRIŞTIRICI (Verified Sources, Faz 1B, 15.12.2026).
@@ -46,6 +47,8 @@ export type AyristirmaSecenegi = {
   bellekMb?: number;
   enFazlaSayfa?: number;
   sinyal?: AbortSignal;
+  /** Test için: süreç içi ayrıştırma sırası yerine verilen sıra. */
+  sira?: Semafor;
 };
 
 export const AYRISTIRMA_VARSAYILAN = { bellekMb: 192, enFazlaSayfa: 1500, sayfaKarakteri: 40_000 } as const;
@@ -184,8 +187,60 @@ export function sinirliIsci<T>(
   });
 }
 
+/*
+  SÜREÇ İÇİ AYRIŞTIRMA SIRASI (Faz 1B.1, §7). Her ayrıştırma bir iş
+  parçacığı ve 192 MB'a kadar yığın demek; eskiden aynı örnekte aynı anda
+  kaç ayrıştırma olacağının sınırı yoktu (indirme sınırı toplam 4 olsa da
+  dört kullanıcının ayrı çağrıları 4 × 192 MB'ı aynı anda isteyebiliyordu).
+  Artık süreç başına en çok 2. Sırada geçen süre ayrıştırma süresinden
+  düşer: sıra dolu kalırsa sonuç "sinir: zaman" olur (islem_siniri), işlem
+  sonsuz beklemez. YALNIZCA bu örnek için: Vercel'in başka örnekleri kendi
+  sırasını tutar (paylaşımlı değil; rapor edildi).
+*/
+export const AYRISTIRMA_ESZAMANLI = 2;
+const ayristirmaSirasi = new Semafor(AYRISTIRMA_ESZAMANLI);
+export const ayristirmaOlcumu = { enCok: 0, sirada: 0 };
+
+function sirayaGir(sira: Semafor, zamanMs: number, sinyal?: AbortSignal): Promise<boolean> {
+  if (sira.denenAl()) return Promise.resolve(true);
+  if (zamanMs <= 0 || sinyal?.aborted) return Promise.resolve(false);
+  ayristirmaOlcumu.sirada++;
+  return new Promise((coz) => {
+    let bitti = false;
+    const uyan = () => {
+      if (bitti) return sira.birak();
+      bitti = true;
+      clearTimeout(saat);
+      sinyal?.removeEventListener("abort", vazgec);
+      coz(true);
+    };
+    const cik = sira.sirayaGir(uyan);
+    const vazgec = () => {
+      if (bitti) return;
+      bitti = true;
+      cik();
+      clearTimeout(saat);
+      coz(false);
+    };
+    const saat = setTimeout(vazgec, zamanMs);
+    sinyal?.addEventListener("abort", vazgec, { once: true });
+  });
+}
+
 /** PDF'i sınırlı bir iş parçacığında ayrıştırır. Asla fırlatmaz; her sonuç bir türdür. */
 export async function pdfAyristir(bayt: Uint8Array, secenek: AyristirmaSecenegi): Promise<AyristirmaSonucu> {
+  const sira = secenek.sira ?? ayristirmaSirasi;
+  const baslangic = Date.now();
+  if (!(await sirayaGir(sira, secenek.zamanMs, secenek.sinyal))) return { tur: "sinir", neden: "zaman", ms: Date.now() - baslangic };
+  try {
+    ayristirmaOlcumu.enCok = Math.max(ayristirmaOlcumu.enCok, sira.dolu);
+    return await siradaAyristir(bayt, { ...secenek, zamanMs: secenek.zamanMs - (Date.now() - baslangic) });
+  } finally {
+    sira.birak();
+  }
+}
+
+async function siradaAyristir(bayt: Uint8Array, secenek: AyristirmaSecenegi): Promise<AyristirmaSonucu> {
   // Kopya: ArrayBuffer worker'a aktarılır (transfer), çağıranın baytları bozulmasın.
   const kopya = bayt.slice().buffer;
   const r = await sinirliIsci<Omit<AyristirmaSonucu, "ms">>(

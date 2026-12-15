@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 /*
   ALAN ADI BAZLI HIZ SINIRI VE TEKRAR BİRLEŞTİRME (Verified Sources, Faz 1B,
   15.12.2026). Saf modül (paylaşımlı sayaç dışarıdan verilir); testi
-  tests/unit/pdf-dogrulama-sinir.test.ts.
+  tests/unit/pdf-dogrulama-motor.test.ts ve pdf-dogrulama-sinir.test.ts.
 
   NEDEN: Faz 1A ölçümünde DergiPark 5 ardışık indirmeden sonra HTTP 429
   döndü, AVESİS sunucuları 500, büyük yayıncılar 403. Eskiden indirme
@@ -33,10 +33,12 @@ export type PaylasimliSayac = {
   bekletmeOku(anahtar: string): Promise<number | null>;
 };
 
+export type SinirTuru = "kuyruk" | "bekletme" | "engel" | "alan_sinir" | "iptal";
+
 export class SinirHatasi extends Error {
-  readonly tur: "kuyruk" | "bekletme" | "engel" | "alan_sinir";
+  readonly tur: SinirTuru;
   readonly bitis: number | null;
-  constructor(tur: "kuyruk" | "bekletme" | "engel" | "alan_sinir", mesaj: string, bitis: number | null = null) {
+  constructor(tur: SinirTuru, mesaj: string, bitis: number | null = null) {
     super(mesaj);
     this.name = "SinirHatasi";
     this.tur = tur;
@@ -67,7 +69,8 @@ export function retryAfterMs(deger: string | null | undefined, simdi: number = D
   return Number.isFinite(t) ? Math.max(0, t - simdi) : null;
 }
 
-class Semafor {
+/** Sayaçlı izin kuyruğu (süreç içi). Ayrıştırma sırası da bunu kullanır. */
+export class Semafor {
   private kullanilan = 0;
   private readonly kuyruk: (() => void)[] = [];
   private readonly kapasite: number;
@@ -99,6 +102,8 @@ class Semafor {
   }
 }
 
+type OrtakIs<T> = { vaat: Promise<T>; denetleyici: AbortController; bekleyen: number };
+
 export type SinirlayiciSecenegi = {
   alanBasina?: number;
   toplam?: number;
@@ -117,9 +122,9 @@ export class AlanSinirlayici {
   private readonly toplam: Semafor;
   private readonly alanlar = new Map<string, Semafor>();
   private readonly bekletmeler = new Map<string, number>();
-  private readonly suren = new Map<string, Promise<unknown>>();
+  private readonly suren = new Map<string, OrtakIs<unknown>>();
   /** Test ve rapor için: aynı anda en çok kaç indirme vardı (alan adı başına ve toplam). */
-  readonly olcum = { enCokToplam: 0, enCokAlan: new Map<string, number>(), birlesen: 0 };
+  readonly olcum = { enCokToplam: 0, enCokAlan: new Map<string, number>(), birlesen: 0, istek: 0 };
 
   constructor(s: SinirlayiciSecenegi = {}) {
     this.alanBasina = s.alanBasina ?? 1;
@@ -166,24 +171,14 @@ export class AlanSinirlayici {
     }
   }
 
-  /**
-   * İndirmeyi sınırlar içinde çalıştırır. `bekleme` kuyrukta en çok ne
-   * kadar beklenebileceği (kalan süre bütçesi); dolarsa SinirHatasi.
-   * Aynı `tekilAnahtar` ile aynı anda gelen çağrılar tek işi paylaşır.
-   */
-  async calistir<T>(url: string, is: () => Promise<T>, secenek: { beklemeMs: number; tekilAnahtar?: string; sinyal?: AbortSignal }): Promise<T> {
-    const anahtar = secenek.tekilAnahtar ?? url;
-    const suren = this.suren.get(anahtar) as Promise<T> | undefined;
-    if (suren) {
-      this.olcum.birlesen++;
-      return suren;
-    }
-    const vaat = this.sinirli(url, is, secenek).finally(() => this.suren.delete(anahtar));
-    this.suren.set(anahtar, vaat);
-    return vaat;
-  }
-
-  private async sinirli<T>(url: string, is: () => Promise<T>, secenek: { beklemeMs: number; sinyal?: AbortSignal }): Promise<T> {
+  /*
+    HER DIŞ İSTEKTEN ÖNCE (Faz 1B.1): adres engeli, alan adı bekletmesi ve
+    paylaşımlı dakikalık alan sayacı. Eskiden (Faz 1B) yalnızca calistir'in
+    başında bir kez bakılıyordu: 429 sonrası yeniden deneme ve
+    yönlendirmenin hedef alan adı sayaca hiç girmiyordu. Artık motor bunu
+    her denemede ve guvenliIndir her yönlendirme adımında çağırır.
+  */
+  async istekIzni(url: string): Promise<void> {
     const alan = alanAdi(url);
     const engel = await this.bekletmeBitisi(adresEngelAnahtari(url));
     if (engel) throw new SinirHatasi("engel", "Bu adres yakın zamanda erişimi reddetti; yeniden denenmedi.", engel);
@@ -198,6 +193,67 @@ export class AlanSinirlayici {
       }
       if (izin === false) throw new SinirHatasi("alan_sinir", `${alan} için dakikalık indirme sınırı doldu.`, this.simdi() + 60_000);
     }
+    this.olcum.istek++;
+  }
+
+  /**
+   * İndirmeyi süreç içi eşzamanlılık sınırları içinde çalıştırır. `is`,
+   * ORTAK işin iptal sinyalini alır. Aynı `tekilAnahtar` ile aynı anda
+   * gelen çağrılar tek işi paylaşır.
+   *
+   * İPTAL (Faz 1B.1): eskiden ortak iş ilk çağıranın bütçe sinyaliyle
+   * çalışıyordu; onun bütçesi dolunca aynı PDF'i bekleyen BAŞKA
+   * kullanıcının indirmesi de kesiliyordu. Artık her bekleyen yalnızca
+   * kendi beklemesini bırakır; ortak iş, bekleyen kalmayınca kesilir.
+   */
+  calistir<T>(url: string, is: (sinyal: AbortSignal) => Promise<T>, secenek: { beklemeMs: number; tekilAnahtar?: string; sinyal?: AbortSignal }): Promise<T> {
+    if (secenek.sinyal?.aborted) return Promise.reject(new SinirHatasi("iptal", "İstek iptal edildi."));
+    const anahtar = secenek.tekilAnahtar ?? url;
+    let ortak = this.suren.get(anahtar) as OrtakIs<T> | undefined;
+    if (ortak) {
+      this.olcum.birlesen++;
+    } else {
+      const denetleyici = new AbortController();
+      const yeni: OrtakIs<T> = { vaat: undefined as unknown as Promise<T>, denetleyici, bekleyen: 0 };
+      yeni.vaat = this.sinirli(url, () => is(denetleyici.signal), { beklemeMs: secenek.beklemeMs, sinyal: denetleyici.signal }).finally(() => {
+        if (this.suren.get(anahtar) === yeni) this.suren.delete(anahtar);
+      });
+      // Bekleyen kalmadığında reddedilen vaat "işlenmemiş ret" olmasın.
+      yeni.vaat.catch(() => undefined);
+      this.suren.set(anahtar, yeni);
+      ortak = yeni;
+    }
+    const is1 = ortak;
+    is1.bekleyen++;
+    return new Promise<T>((coz, ret) => {
+      let bitti = false;
+      const birak = () => {
+        if (bitti) return false;
+        bitti = true;
+        secenek.sinyal?.removeEventListener("abort", vazgec);
+        is1.bekleyen--;
+        return true;
+      };
+      const vazgec = () => {
+        if (!birak()) return;
+        if (is1.bekleyen <= 0) is1.denetleyici.abort(new DOMException("Bekleyen kalmadı", "AbortError"));
+        ret(new SinirHatasi("iptal", "İstek iptal edildi; ortak indirme başka bekleyen varsa sürüyor."));
+      };
+      secenek.sinyal?.addEventListener("abort", vazgec, { once: true });
+      is1.vaat.then(
+        (d) => { if (birak()) coz(d); },
+        (e) => { if (birak()) ret(e); },
+      );
+    });
+  }
+
+  private async sinirli<T>(url: string, is: () => Promise<T>, secenek: { beklemeMs: number; sinyal?: AbortSignal }): Promise<T> {
+    const alan = alanAdi(url);
+    // Kuyruğa girmeden önce ucuz ön denetim: bekletmedeki alan için sıra tutulmaz.
+    const engel = await this.bekletmeBitisi(adresEngelAnahtari(url));
+    if (engel) throw new SinirHatasi("engel", "Bu adres yakın zamanda erişimi reddetti; yeniden denenmedi.", engel);
+    const bekle = await this.bekletmeBitisi(`pdf-alan:${alan}`);
+    if (bekle) throw new SinirHatasi("bekletme", `${alan} geçici olarak bekletmede.`, bekle);
     const alanSem = this.alanSemaforu(alan);
     await this.bekleyerekAl(this.toplam, secenek);
     try {
