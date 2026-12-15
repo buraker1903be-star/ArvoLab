@@ -42,7 +42,7 @@ import { baskinSinif, type AdayDenemesi, type Kanit, type SonucSinifi } from "./
 */
 
 /** Doğrulama hükmünün hangi motor sürümüyle verildiği (DB'deki hükümle birlikte saklanır). */
-export const MOTOR_SURUMU = "1b.1";
+export const MOTOR_SURUMU = "1c";
 
 export type IndirFn = typeof guvenliIndir;
 export type AyristirFn = (bayt: Uint8Array, s: AyristirmaSecenegi) => Promise<AyristirmaSonucu>;
@@ -65,6 +65,8 @@ export type DogrulamaGirdisi = {
 export type DogrulanmisDosya = {
   bayt: Uint8Array;
   sha256: string;
+  /** Ayrıştırıcının saydığı sayfa sayısı (Faz 1C: kart ve geçici PDF kaydı). */
+  sayfaSayisi: number;
   sonAdres: string;
   aday: PdfAdayi;
   kimlik: KimlikSonucu;
@@ -260,12 +262,12 @@ export async function pdfDogrula(g: DogrulamaGirdisi): Promise<DogrulamaSonucu> 
     const hakKaniti: Kanit = { ad: "kullanim_hakki", sonuc: hak.karar === "uygun" ? "gecti" : "kaldi", ayrinti: `${hak.sinif}${hak.surum ? ` ${hak.surum}` : ""}: ${hak.karar}` };
     if (hak.karar !== "uygun") {
       // D1: yalnızca özet tutulur; baytlar bu döngü adımıyla birlikte bırakılır.
-      kimlikOzeti ??= { sha256: bayt.sha256, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
+      kimlikOzeti ??= { sha256: bayt.sha256, sayfaSayisi: a.sayfaSayisi, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
       denemeler.push({ ...ortak, sha256: bayt.sha256, ayristirmaMs: a.ms, sinif: "kullanim_hakki_dogrulanamadi", neden: `lisans_${hak.karar}`, kanitlar: [...tumKanit, hakKaniti] });
       continue;
     }
-    dosya = { bayt: indirilen.bayt, sha256: bayt.sha256, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
-    kimlikOzeti ??= { sha256: bayt.sha256, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
+    dosya = { bayt: indirilen.bayt, sha256: bayt.sha256, sayfaSayisi: a.sayfaSayisi, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
+    kimlikOzeti ??= { sha256: bayt.sha256, sayfaSayisi: a.sayfaSayisi, sonAdres: indirilen.sonAdres, aday, kimlik, hak };
     denemeler.push({ ...ortak, sha256: bayt.sha256, ayristirmaMs: a.ms, sinif: "dogrulandi", neden: kimlik.neden, kanitlar: [...tumKanit, hakKaniti] });
     break;
   }

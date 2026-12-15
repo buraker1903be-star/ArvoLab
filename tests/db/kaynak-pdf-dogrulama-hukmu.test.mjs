@@ -235,13 +235,15 @@ test("B42 — çalışma ve kurum yalıtımı korunur; hüküm sütunları da ay
     assert.equal(r.rows.length, 0);
   }));
 
-test("B42 meşru akışlar: elle yükleme, kaynak bağı, yeniden arama ve silme çalışır; kaynak bağı hükmü düşürmez", () =>
+test("B42 meşru akışlar: elle yükleme, kaynak bağı, yeniden arama ve silme çalışır; AYNI yayının kaynağına bağ hükmü düşürmez", () =>
   islem(db, async () => {
     await tohum();
     const id = await dogrulanmisSatir();
     await rol(db, "postgres");
     const { rows: kaynak } = await db.query(
-      `insert into public.literature_sources (owner_id, project_id, title, source_type) values ($1, $2, 'Supply chain resilience', 'article') returning id`,
+      /* Faz 1C: bağlanan kaynak hükmün yayınına (doi:10.1234/scr.2021.5) ait olmalı;
+         başka yayının kaynağına bağ hükmü düşürür (kaynak-pdf-faz-1c.test.mjs). */
+      `insert into public.literature_sources (owner_id, project_id, title, source_type, doi_or_url) values ($1, $2, 'Supply chain resilience', 'article', 'https://doi.org/10.1234/SCR.2021.5') returning id`,
       [OGRENCI, TEZ],
     );
     await rol(db, "authenticated", OGRENCI);

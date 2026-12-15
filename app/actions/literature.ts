@@ -1,5 +1,6 @@
 "use server";
 
+import { openAlexKimligi } from "@/lib/pdf-dogrulama/doisiz";
 import { calismaListeleriniYenile } from "@/lib/liste-yenileme";
 import { listeBasarili, listeOkunamadi, type ListeSonucu } from "@/lib/liste-sonucu";
 import { revalidatePath } from "next/cache";
@@ -325,6 +326,8 @@ export interface CitationSourceInput {
   publisher?: string | null;
   publicationPlace?: string | null;
   projectId?: string | null;
+  /** DOI'siz yayının OpenAlex kimliği (Faz 1C, C20); DOI'li kayıtta yazılmaz. */
+  openAlexId?: string | null;
 }
 
 /** Atıf penceresinden yeni kaynak: literatür listesine "kullanıldı" olarak eklenir ve döner */
@@ -351,9 +354,11 @@ export async function createCitationSource(input: CitationSourceInput): Promise<
     status: "used",
     notes: null,
   };
+  const doiVar = /(^|doi\.org\/)10\.\d{4,9}\//i.test(row.doi_or_url ?? "");
+  const openalexId = doiVar ? null : openAlexKimligi(input.openAlexId);
   let { data, error } = await ctx.supabase
     .from("literature_sources")
-    .insert({ ...row, ...publicationFields((name) => fields[name]) })
+    .insert({ ...row, ...publicationFields((name) => fields[name]), ...(openalexId ? { openalex_id: openalexId } : {}) })
     .select("*")
     .single();
   if (isMissingColumn(error)) ({ data, error } = await ctx.supabase.from("literature_sources").insert(row).select("*").single());

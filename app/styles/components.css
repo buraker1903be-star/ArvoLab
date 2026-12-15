@@ -2300,3 +2300,19 @@ button.merkez-baglanti { width: 100%; font: inherit; font-size: var(--fs-sm); te
 }
 .dosya-secici-ad { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); }
 .dosya-secici-ad[data-bos] { color: var(--muted); }
+
+/* ---------- Doğrulanmış arama (Verified Sources, Faz 1C) ---------- */
+/* Geçici PDF önizlemesi: çekmecede görüntüleyici + lisans bildirimi. Görüntüleyici yüksekliği kaplar, bildirim altta. */
+.gecici-pdf-onizleme { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 12px; height: min(78vh, 960px); min-height: 0; }
+.gecici-pdf-onizleme > .pdf-goruntuleyici { min-height: 0; border: 1px solid var(--line-soft); border-radius: var(--r-sm); overflow: hidden; }
+.lisans-bildirimi { display: grid; gap: 8px; }
+.lisans-bildirimi p { margin: 0; }
+.lisans-bildirimi-kisa { margin: 4px 0 0; overflow-wrap: anywhere; }
+.lisans-baglanti { display: inline-flex; align-items: center; gap: 4px; color: var(--primary-ink); overflow-wrap: anywhere; }
+.dogrulanmis-durum { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0 0; }
+.dogrulanmis-durum .projects-filter-button { margin-inline-start: auto; }
+@media (max-width: 760px) {
+  .gecici-pdf-onizleme { height: min(70vh, 720px); }
+}
+.dogrulanmis-durum .spin { animation: kaynak-don .9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .dogrulanmis-durum .spin { animation: none; } }

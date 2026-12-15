@@ -223,7 +223,13 @@ export function SolKaynaklar({
   );
 }
 
-export function SolArama({ projectId, projeAdi, gorunur, onPdfOku }: { projectId: string; projeAdi: string; gorunur: boolean; onPdfOku?: (pdfId: string) => void }) {
+/*
+  Makale Bul (yazım ekranı). Eskiden (M7) "PDF'yi oku" sonucu çalışmaya
+  ekleyip PDF'i sağ paneldeki okuyucuda açıyordu. Faz 1C'de sonuçların
+  hepsi doğrulanmış PDF'li; "PDF'i Aç" kaynağı EKLEMEDEN geçici PDF'i
+  bulucunun kendi önizlemesinde açar (çalışmanın PDF'i değil, yetkisi ayrı).
+*/
+export function SolArama({ projectId, projeAdi, gorunur }: { projectId: string; projeAdi: string; gorunur: boolean }) {
   const [sorgu, setSorgu] = useOturumDurumu<string>(`arvolab.sol.${projectId}.arama.sorgu`, "");
   const { kapRef, kaydir } = useKaydirmaKonumu(`arvolab.sol.${projectId}.arama.konum`, gorunur);
   return (
@@ -235,7 +241,6 @@ export function SolArama({ projectId, projeAdi, gorunur, onPdfOku }: { projectId
         onSorguDegis={setSorgu}
         gomulu
         durumAnahtari={`arvolab.sol.${projectId}.arama`}
-        onPdfOku={onPdfOku}
       />
     </div>
   );

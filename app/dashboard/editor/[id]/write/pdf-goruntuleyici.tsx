@@ -95,8 +95,17 @@ export default function PdfGoruntuleyici({
   kaliciPasajlar,
   onSurum,
   kompakt = false,
+  kaynakAdresi,
 }: {
   pdfId: string;
+  /**
+   * Baytların alınacağı uç nokta (Verified Sources, Faz 1C). Verilmezse
+   * çalışmanın PDF'i (/api/kaynak-pdf/…). Doğrulanmış aramanın geçici
+   * PDF'i kendi uç noktasından gelir (/api/gecici-pdf/…): iki yetki modeli
+   * birbirine karışmasın diye görüntüleyici yalnızca adresi değiştirir,
+   * yetki kararı uç noktadadır. Yeni bir görüntüleyici yok.
+   */
+  kaynakAdresi?: string;
   /**
    * Dışarıdan istenen sayfa (ör. asistanın alıntısındaki "PDF s. N"); değişince oraya gidilir.
    * `pasaj` verilirse (atıf kartının "Dayanağa git"i) o sayfada doğrulanmış metin bütünüyle
@@ -212,7 +221,7 @@ export default function PdfGoruntuleyici({
     onSecim(null);
     (async () => {
       try {
-        const yanit = await fetch(`/api/kaynak-pdf/${pdfId}`, { cache: "no-store", credentials: "same-origin" });
+        const yanit = await fetch(kaynakAdresi ?? `/api/kaynak-pdf/${pdfId}`, { cache: "no-store", credentials: "same-origin" });
         if (!yanit.ok) throw new Error(String(yanit.status));
         const veri = new Uint8Array(await yanit.arrayBuffer());
         const { pdfjs, isci } = await pdfjsYukle();

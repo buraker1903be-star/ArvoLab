@@ -10,7 +10,7 @@ import YapilacagaEkle from "../_components/yapilacaga-ekle";
 import type { GecmisKaydi } from "@/lib/ai/gecmis";
 import { ClipboardPaste, FileSearch, History, Sparkles } from "lucide-react";
 import KaynakPdfSatiri from "./kaynak-pdf-satiri";
-import { pdfSatirinaDoi } from "@/lib/academic-reference-verification";
+import { pdfSatirinaDoi, pdfSatirinaOpenAlexId } from "@/lib/academic-reference-verification";
 import { showToast } from "../_components/toast-events";
 import { kaynakPdfleriniBul } from "@/app/actions/kaynak-pdf";
 import {
@@ -339,7 +339,7 @@ export default function CitationCheckForm({
         const dogrulama = dogrulamaHaritasi.get(kunye.raw);
         /* Künyenin kendi DOI'si ya da doğrulanmış eşleşmenin DOI'si: olası
            eşleşmenin (başka bir eser olabilir) PDF'i bu künyeye indirilmez. */
-        return { kunye: kunye.raw, doi: pdfSatirinaDoi(dogrulama), dogrulama: dogrulama?.status ?? null };
+        return { kunye: kunye.raw, doi: pdfSatirinaDoi(dogrulama), openAlexId: pdfSatirinaOpenAlexId(dogrulama), dogrulama: dogrulama?.status ?? null };
       })
       .filter((k) => k.dogrulama !== null)
       .filter((k) => {

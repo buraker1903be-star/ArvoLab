@@ -19,6 +19,10 @@
     {
       "path": "/api/cron/hesap-silme",
       "schedule": "40 3 * * *"
+    },
+    {
+      "path": "/api/cron/gecici-pdf-temizle",
+      "schedule": "11 * * * *"
     }
   ]
 }

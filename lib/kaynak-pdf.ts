@@ -346,6 +346,59 @@ export const RAPOR_DOSYASI: Metin = { tr: "Kaynak raporu.txt", en: "Source repor
 
 export type PaketDosyasi = { satir: KaynakPdfSatiri; ad: string | null };
 
+/*
+  ZIP RAPORUNDA LİSANS BİLDİRİMİ (Verified Sources, Faz 1C §14). Yalnızca
+  sunucunun "dogrulandi" hükmü verdiği satırda ve bildirim hükmün kanıtında
+  (dogrulama_kanit.dosya.hak.bildirim) varsa. Hükümsüz (eski, öğrencinin
+  yüklediği) PDF için lisans YAZILMAZ: bilmediğimiz bir hakkı iddia etmeyiz.
+*/
+export type PaketLisansi = {
+  lisansAdi: string;
+  kanonikAdres: string | null;
+  atif: boolean;
+  degistirmeden: boolean;
+  ayniLisanslaUyarlama: boolean;
+  ozgunKaynak: string | null;
+  surum: string | null;
+};
+
+export function paketLisansi(satir: { dogrulama_sinifi?: string | null; dogrulama_kanit?: unknown }): PaketLisansi | null {
+  if (satir.dogrulama_sinifi !== "dogrulandi") return null;
+  const dosya = (satir.dogrulama_kanit as { dosya?: { sonAdres?: unknown; surum?: unknown; hak?: { bildirim?: Record<string, unknown> | null } } } | null)?.dosya;
+  const b = dosya?.hak?.bildirim;
+  if (!b || typeof b.lisansAdi !== "string" || !b.lisansAdi) return null;
+  const kanonik = typeof b.kanonikAdres === "string" && b.kanonikAdres ? b.kanonikAdres : null;
+  // Bildirim zorunlu ama kanonik adres yoksa eksik bildirim yazılmaz (bildirimTamMi ile aynı kural).
+  if (b.lisansBildirimi === true && !kanonik) return null;
+  return {
+    lisansAdi: b.lisansAdi,
+    kanonikAdres: kanonik,
+    atif: b.atif === true,
+    degistirmeden: b.degistirmeden === true,
+    ayniLisanslaUyarlama: b.ayniLisanslaUyarlama === true,
+    ozgunKaynak: typeof dosya?.sonAdres === "string" ? dosya.sonAdres : null,
+    surum: typeof dosya?.surum === "string" ? dosya.surum : null,
+  };
+}
+
+const SURUM_METNI: Record<string, { tr: string; en: string }> = {
+  publishedVersion: { tr: "Yayımlanmış sürüm", en: "Published version" },
+  acceptedVersion: { tr: "Kabul edilmiş makale (hakem sonrası)", en: "Accepted manuscript" },
+  submittedVersion: { tr: "Gönderilen sürüm (ön baskı)", en: "Submitted version (preprint)" },
+};
+
+function lisansSatirlari(l: PaketLisansi, dil: Dil): string[] {
+  const en = dil === "en";
+  const s = [`   ${en ? "License" : "Lisans"}: ${l.lisansAdi}${l.kanonikAdres ? ` (${l.kanonikAdres})` : ""}`];
+  if (l.ozgunKaynak) s.push(`   ${en ? "Original source" : "Özgün kaynak"}: ${l.ozgunKaynak}`);
+  const surum = l.surum ? SURUM_METNI[l.surum] : null;
+  if (surum) s.push(`   ${en ? "Version" : "Sürüm"}: ${en ? surum.en : surum.tr}`);
+  if (l.atif) s.push(en ? "   Attribution: credit the authors and state the license when you use this work." : "   Atıf: eseri kullanırken yazarlarına atıf yapın ve lisansı belirtin.");
+  if (l.degistirmeden) s.push(en ? "   No derivatives: the PDF is included unmodified; do not distribute modified copies." : "   Değiştirmeme: PDF pakete değiştirilmeden kondu; değiştirilmiş kopyası dağıtılamaz.");
+  if (l.ayniLisanslaUyarlama) s.push(en ? "   Share-alike: adaptations must be shared under the same license." : "   Aynı lisansla paylaşım: uyarlamalar aynı lisansla paylaşılmalıdır.");
+  return s;
+}
+
 /** PDF'i olan satırlara ZIP'teki benzersiz adı verir; olmayanlarda ad null. */
 export function paketDosyalari(satirlar: KaynakPdfSatiri[]): PaketDosyasi[] {
   const sirali = [...satirlar].sort((a, b) => a.kunye.localeCompare(b.kunye, "tr"));
@@ -355,9 +408,9 @@ export function paketDosyalari(satirlar: KaynakPdfSatiri[]): PaketDosyasi[] {
   return sirali.map((satir) => ({ satir, ad: adHaritasi.get(satir.id) ?? null }));
 }
 
-export function kaynakRaporu(baslik: string, dosyalar: PaketDosyasi[], tarih: string, dil: Dil = "tr"): string {
+export function kaynakRaporu(baslik: string, dosyalar: PaketDosyasi[], tarih: string, dil: Dil = "tr", lisanslar: ReadonlyMap<string, PaketLisansi> = new Map()): string {
   const hazir = dosyalar.filter((d) => d.ad).length;
-  if (dil === "en") return kaynakRaporuEn(baslik, dosyalar, tarih, hazir);
+  if (dil === "en") return kaynakRaporuEn(baslik, dosyalar, tarih, hazir, lisanslar);
   const satirlar = [
     `KAYNAK RAPORU — ${baslik}`,
     `Oluşturulma: ${tarih}`,
@@ -373,6 +426,8 @@ export function kaynakRaporu(baslik: string, dosyalar: PaketDosyasi[], tarih: st
     if (ad) satirlar.push(`   Dosya: Kaynaklar/${ad}`);
     if (satir.durum === "yuklendi" && satir.baslik_eslesti === false) satirlar.push("   Uyarı: künyenin başlığı PDF'te bulunamadı; doğru dosya olduğu kontrol edilmeli.");
     if (satir.doi) satirlar.push(`   DOI: ${satir.doi}`);
+    const lisans = ad ? lisanslar.get(satir.id) : undefined;
+    if (lisans) satirlar.push(...lisansSatirlari(lisans, "tr"));
     satirlar.push("");
   });
   // Windows'un Not Defteri de doğru göstersin.
@@ -380,7 +435,7 @@ export function kaynakRaporu(baslik: string, dosyalar: PaketDosyasi[], tarih: st
 }
 
 /* Raporun İngilizcesi; satır düzeni Türkçesiyle aynı. */
-function kaynakRaporuEn(baslik: string, dosyalar: PaketDosyasi[], tarih: string, hazir: number): string {
+function kaynakRaporuEn(baslik: string, dosyalar: PaketDosyasi[], tarih: string, hazir: number, lisanslar: ReadonlyMap<string, PaketLisansi>): string {
   const klasor = KAYNAK_KLASORU.en;
   const satirlar = [
     `SOURCE REPORT — ${baslik}`,
@@ -399,6 +454,8 @@ function kaynakRaporuEn(baslik: string, dosyalar: PaketDosyasi[], tarih: string,
       satirlar.push("   Warning: the reference's title was not found in the PDF; check that it is the right file.");
     }
     if (satir.doi) satirlar.push(`   DOI: ${satir.doi}`);
+    const lisans = ad ? lisanslar.get(satir.id) : undefined;
+    if (lisans) satirlar.push(...lisansSatirlari(lisans, "en"));
     satirlar.push("");
   });
   return satirlar.join("\r\n");

@@ -28,9 +28,26 @@ export class SureButcesi {
     this.bitis = this.simdi() + toplamMs;
   }
 
-  /** Dış işler için kalan süre (kapanış payı düşülmüş); negatif olmaz. */
+  /** Dış işler için kalan süre (kapanış payı düşülmüş); negatif olmaz. İptal edildiyse 0. */
   kalan(): number {
+    if (this.iptalNedeni !== null) return 0;
     return Math.max(0, this.bitis - this.kapanisPayi - this.simdi());
+  }
+
+  /*
+    DIŞARIDAN İPTAL (Faz 1C: kullanıcı aramayı iptal etti ya da yeterli
+    doğrulanmış sonuç bulundu). Süren indirme ve ayrıştırmalar aynı sinyalle
+    kesilir; kalan() 0 döner, yani hiçbir yeni dış iş başlamaz.
+  */
+  private iptalNedeni: string | null = null;
+  iptalEt(neden: string): void {
+    if (this.iptalNedeni !== null) return;
+    this.iptalNedeni = neden;
+    this.kapat();
+    if (!this.denetleyici.signal.aborted) this.denetleyici.abort(new DOMException(neden, "AbortError"));
+  }
+  get iptal(): string | null {
+    return this.iptalNedeni;
   }
 
   doldu(): boolean {

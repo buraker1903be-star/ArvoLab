@@ -1,5 +1,6 @@
 "use server";
 
+import { openAlexKimligi } from "@/lib/pdf-dogrulama/doisiz";
 import { calismaListeleriniYenile } from "@/lib/liste-yenileme";
 import { revalidatePath } from "next/cache";
 import { getAuthContext, oturumYokMesaji, type ActionResult } from "@/lib/auth-guards";
@@ -9,6 +10,8 @@ import { kaynakYazarDizesi, literaturAra, type AramaKaydi } from "@/lib/literatu
 import { ceviri } from "@/lib/dil-sunucu";
 import { lookupDoi } from "@/app/actions/literature";
 import { htmlVarliklariniCoz } from "@/lib/html-varlik";
+import { LITERATUR_SAATLIK_HAK, literaturAramaHakki } from "@/lib/literatur-arama-hakki";
+import { taramayiGunlugeYaz as gunlugeYaz } from "@/lib/tarama-gunlugu";
 
 const PAGE_PATH = "/dashboard/literature";
 /* Literatür, Çalışmalarım'daki durum kartından da pencere olarak açılıyor;
@@ -19,13 +22,8 @@ const yenile = () => {
 };
 const EN_KISA_SORGU = 3;
 const EN_UZUN_SORGU = 300;
-/*
-  Saatlik arama hakkı. Sebebi kota değil nezaket: OpenAlex ve Crossref
-  ücretsiz ve açık; sunucumuz üzerinden sınırsız sorgu, onların kapısında
-  bizim adımıza gürültü demek. Bir oturumda 60 arama, en yoğun literatür
-  gününde bile fazlasıyla yeter.
-*/
-const SAATLIK_HAK = 60;
+/* Saatlik arama hakkı: lib/literatur-arama-hakki.ts (doğrulanmış arama da aynı sayaçtan düşer). */
+const SAATLIK_HAK = LITERATUR_SAATLIK_HAK;
 /* Veritabanının kabul ettiği türler (literature_sources CHECK). İstemciden
    gelen değer doğrulanmazsa kayıt veritabanında reddedilir ve kullanıcı
    sebebini anlamadan "eklenemedi" görür. */
@@ -68,17 +66,9 @@ export async function literaturAramasiYap(girdi: {
   const sorgu = String(girdi.sorgu ?? "").trim().slice(0, EN_UZUN_SORGU);
   if (sorgu.length < EN_KISA_SORGU) return { hata: t({ tr: "Aramak için en az birkaç harf yazın.", en: "Type at least a few letters to search." }) };
 
-  // Sayaç kurulamıyorsa arama engellenmiyor (bkz. adminIstemcisiVarsa).
-  const admin = adminIstemcisiVarsa();
-  if (admin) {
-    const { data: izin, error } = await admin.rpc("rate_limit_hit", {
-      p_key: `literatur-arama:${ctx.user.id}`,
-      p_limit: SAATLIK_HAK,
-      p_window: "1 hour",
-    });
-    // Sayaç okunamazsa akış durmaz; kapı sert kapanmamalı (lib/ai/erisim.ts ile aynı ilke).
-    if (error) console.error("[literatur-arama] hız sınırı okunamadı:", error.message);
-    else if (izin === false) return { hata: t({ tr: `Saatlik arama hakkınız doldu (${SAATLIK_HAK}). Bir süre sonra tekrar deneyin.`, en: `You've used up your hourly search limit (${SAATLIK_HAK}). Please try again later.` }) };
+  // Sayaç kurulamıyorsa ya da okunamazsa arama engellenmiyor (lib/literatur-arama-hakki.ts).
+  if ((await literaturAramaHakki(adminIstemcisiVarsa(), ctx.user.id)) === "doldu") {
+    return { hata: t({ tr: `Saatlik arama hakkınız doldu (${SAATLIK_HAK}). Bir süre sonra tekrar deneyin.`, en: `You've used up your hourly search limit (${SAATLIK_HAK}). Please try again later.` }) };
   }
 
   const filtreler = {
@@ -153,35 +143,14 @@ export async function literaturAramasiYap(girdi: {
   };
 }
 
-/*
-  TARAMA GÜNLÜĞÜ (migration 20261026065320). Hangi dizinde, hangi
-  sorguyla, ne zaman, hangi filtrelerle arandığı ve kaç sonuç gösterildiği
-  kaydediliyor: literatür bölümü "kapsamlı tarama yapıldı" demek yerine
-  gerçekten yapılanı gösterebilsin. Cevap vermeyen dizin "tarandı"
-  sayılmıyor (yanit_veren ayrı sütun).
-
-  Günlük akışı DÜŞÜRMEZ: yazılamazsa kullanıcı sonuçlarını yine alır,
-  hata yalnızca log'a gider (asistan kaydıyla aynı ilke).
-*/
-const SORGULANAN_DIZINLER = ["openalex", "crossref"];
+/* TARAMA GÜNLÜĞÜ yazımı lib/tarama-gunlugu.ts'te (iki arama yolu ortak). */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function taramayiGunlugeYaz(
   ctx: NonNullable<Awaited<ReturnType<typeof getAuthContext>>>,
   kayit: { sorgu: string; filtreler: Record<string, unknown>; projectId?: string | null; ulasilamayan: string[]; gosterilen: number },
 ) {
-  const projectId = kayit.projectId && UUID.test(kayit.projectId) ? kayit.projectId : null;
-  const { error } = await ctx.supabase.from("literatur_tarama_gunlugu").insert({
-    kullanici: ctx.user.id,
-    project_id: projectId,
-    sorgu: kayit.sorgu,
-    filtreler: kayit.filtreler,
-    sorgulanan: SORGULANAN_DIZINLER,
-    yanit_veren: SORGULANAN_DIZINLER.filter((d) => !kayit.ulasilamayan.includes(d)),
-    ulasilamayan: kayit.ulasilamayan,
-    gosterilen_sonuc: kayit.gosterilen,
-  });
-  if (error) console.error("[literatur-arama] tarama günlüğü yazılamadı:", error.message);
+  await gunlugeYaz(ctx.supabase, ctx.user.id, kayit);
 }
 
 export type TaramaGunluguSatiri = {
@@ -233,11 +202,46 @@ export async function aramaKaydiniEkle(kayit: {
   doi?: string | null;
   url?: string;
   projectId?: string | null;
+  /** DOI'siz yayının OpenAlex kimliği ("W…"); DOI'li kayıtta yok sayılır (Faz 1C, C20). */
+  openAlexId?: string | null;
+  /**
+   * Doğrulanmış aramanın geçici PDF kaydı (Faz 1C). Verilirse künye
+   * İSTEMCİDEN DEĞİL, kullanıcının KENDİ geçici satırından (RLS: yalnızca
+   * sahibi, süresi dolmamış) okunur; istemcinin gönderdiği alanlar yok
+   * sayılır. PDF bu çağrıyla çalışmaya TAŞINMAZ (Faz 1E).
+   */
+  geciciPdfId?: string | null;
 }): Promise<ActionResult> {
   const ctx = await getAuthContext();
   if (!ctx) return { error: await oturumYokMesaji() };
   if (await isSubscriptionBlocked()) return { error: (await abonelikKapaliMesaji()) };
   const t = await ceviri();
+
+  if (kayit.geciciPdfId) {
+    if (!UUID.test(String(kayit.geciciPdfId))) return { error: t({ tr: "Kaynak okunamadı.", en: "Couldn't read the source." }) };
+    const { data: gecici, error: geciciHatasi } = await ctx.supabase
+      .from("gecici_pdfler")
+      .select("doi, openalex_id, kunye")
+      .eq("id", kayit.geciciPdfId)
+      .eq("kullanici", ctx.user.id)
+      .maybeSingle();
+    if (geciciHatasi || !gecici?.kunye) {
+      return { error: t({ tr: "Bu arama sonucunun süresi dolmuş; aramayı yenileyin.", en: "This search result has expired; please search again." }) };
+    }
+    const k = gecici.kunye as { baslik: string; yazarlar: string[]; kunyeYazarlari: string | null; yil: number | null; dergi: string | null; tur: string; url: string };
+    kayit = {
+      baslik: k.baslik,
+      yazarlar: k.yazarlar,
+      kunyeYazarlari: k.kunyeYazarlari,
+      yil: k.yil,
+      tur: k.tur,
+      dergi: k.dergi,
+      doi: gecici.doi,
+      url: k.url,
+      openAlexId: gecici.openalex_id,
+      projectId: kayit.projectId,
+    };
+  }
 
   const baslik = String(kayit.baslik ?? "").trim().slice(0, 500);
   if (!baslik) return { error: t({ tr: "Kaynak başlığı okunamadı.", en: "Couldn't read the source title." }) };
@@ -266,6 +270,8 @@ export async function aramaKaydiniEkle(kayit: {
     notes: null,
   };
   const yayin = {
+    // DOI'siz yayının kalıcı kimliği (Faz 1C). DOI'li kayıtta DOI asıl kimliktir; ikisi birden yazılmaz.
+    openalex_id: kayit.doi ? null : openAlexKimligi(kayit.openAlexId),
     container_title: (doiBilgisi?.containerTitle || htmlVarliklariniCoz(kayit.dergi)).slice(0, 500) || null,
     volume: doiBilgisi?.volume ?? null,
     issue: doiBilgisi?.issue ?? null,
@@ -307,6 +313,7 @@ export async function okumayaAl(kayit: {
   doi?: string | null;
   url?: string;
   projectId: string;
+  openAlexId?: string | null;
 }): Promise<{ kaynakId: string; yeni: boolean; hazirPdfId: string | null } | { error: string }> {
   const ctx = await getAuthContext();
   if (!ctx) return { error: await oturumYokMesaji() };
@@ -364,7 +371,16 @@ export async function okumayaAl(kayit: {
       pages: doiBilgisi?.pages ?? null,
       publisher: doiBilgisi?.publisher ?? null,
     };
-    const { data: eklenen, error } = await ctx.supabase.from("literature_sources").insert(satir).select("id").single();
+    const openalexId = doi ? null : openAlexKimligi(kayit.openAlexId);
+    let { data: eklenen, error } = await ctx.supabase
+      .from("literature_sources")
+      .insert({ ...satir, ...(openalexId ? { openalex_id: openalexId } : {}) } as typeof satir)
+      .select("id")
+      .single();
+    // openalex_id sütunu henüz yoksa (migration 20261215102844 uygulanmamış) kaynak yine eklenir.
+    if (openalexId && (error?.code === "PGRST204" || error?.code === "42703")) {
+      ({ data: eklenen, error } = await ctx.supabase.from("literature_sources").insert(satir).select("id").single());
+    }
     if (error || !eklenen) {
       console.error("[okumaya-al] eklenemedi:", error?.message);
       return { error: t({ tr: "Kaynak çalışmaya eklenemedi.", en: "Couldn't add the source to the work." }) };

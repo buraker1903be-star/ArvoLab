@@ -19,6 +19,8 @@ import {
   pdfHazirMi,
   baslikPdfteGeciyor,
   kaynakRaporu,
+  paketLisansi,
+  type PaketLisansi,
   kunyeAnahtari,
   paketDosyalari,
   pdfMi,
@@ -188,6 +190,8 @@ export async function kaynakPdfleriniBul(
     let durum: PdfDurumu;
     let yol: string | null = null;
     let yolBayti: Uint8Array | null = null;
+    // Sunucunun yüklediği nesnenin kimliği: hüküm bu nesneye bağlanır (Faz 1C §9, C31).
+    let nesneId: string | null = null;
     let kaynakAdres: string | null = null;
     let sorun: IndirmeSorunu | null = null;
     let baslikEslesti: boolean | null = null;
@@ -259,7 +263,7 @@ export async function kaynakPdfleriniBul(
         const dosya = dogrulama.dosya;
         if (dosya) {
           const hedef = otomatikYol(projectId, anahtar);
-          const { error: yuklemeHatasi } = await supabase.storage
+          const { data: yuklenen, error: yuklemeHatasi } = await supabase.storage
             .from(KOVA)
             .upload(hedef, dosya.bayt, { contentType: "application/pdf", upsert: false });
           if (yuklemeHatasi) {
@@ -272,6 +276,7 @@ export async function kaynakPdfleriniBul(
           } else {
             yol = hedef;
             yolBayti = dosya.bayt;
+            nesneId = yuklenen?.id ?? null;
           }
         }
       }
@@ -327,7 +332,11 @@ export async function kaynakPdfleriniBul(
        kullanıcının RLS'ten geçen yazmasından SONRA. Hüküm yazılamazsa
        satır hükümsüz kalır (doğrulandı sayılmaz); akış düşmez. */
     if (sonuc.tur === "yazildi" && hukum && sonuc.satir) {
-      await hukmuYaz({ id: sonuc.satir.id, project_id: projectId, kunye_anahtari: anahtar, durum: sonuc.satir.durum, depo_yolu: sonuc.satir.depo_yolu }, hukum);
+      await hukmuYaz(
+        { id: sonuc.satir.id, project_id: projectId, kunye_anahtari: anahtar, durum: sonuc.satir.durum, depo_yolu: sonuc.satir.depo_yolu },
+        hukum,
+        yolBayti ? { id: nesneId, boyut: yolBayti.byteLength } : null,
+      );
     }
     if (sonuc.satir) satirlar.push(sonuc.satir);
     /* Eskiden burada "önceki indirme" siliniyordu. Hazır olmayan satırın
@@ -483,10 +492,27 @@ export async function teslimPaketi(
       .filter((d) => d.url);
   }
 
+  /* Lisans bildirimleri (Faz 1C §14): hüküm sütunları ayrı okunur; sütunlar
+     henüz yoksa (migration 20261215091025 uygulanmamış) rapor bildirimsiz
+     kurulur, paket düşmez. */
+  const lisanslar = new Map<string, PaketLisansi>();
+  if (dosyali.length) {
+    const { data: hukumler, error: hukumHatasi } = await supabase
+      .from("kaynak_pdfleri")
+      .select("id, dogrulama_sinifi, dogrulama_kanit")
+      .eq("project_id", projectId)
+      .in("id", dosyali.map((d) => d.satir.id));
+    if (hukumHatasi) console.warn("[teslim-paketi] lisans bildirimleri okunamadı:", hukumHatasi.code);
+    for (const h of hukumler ?? []) {
+      const l = paketLisansi(h as { dogrulama_sinifi?: string | null; dogrulama_kanit?: unknown });
+      if (l) lisanslar.set(String((h as { id: string }).id), l);
+    }
+  }
+
   /* Rapor paketi indirenin dilinde: dosya adları (ZIP) da istemcide aynı dille kuruluyor. */
   const dil = await aktifDil();
   const tarih = new Intl.DateTimeFormat(YEREL[dil], { timeZone: await aktifSaatDilimi(), dateStyle: "long", timeStyle: "short" }).format(new Date());
-  return { baslik: calisma.title, dosyalar, rapor: kaynakRaporu(calisma.title, paket, tarih, dil) };
+  return { baslik: calisma.title, dosyalar, rapor: kaynakRaporu(calisma.title, paket, tarih, dil, lisanslar) };
 }
 
 /*

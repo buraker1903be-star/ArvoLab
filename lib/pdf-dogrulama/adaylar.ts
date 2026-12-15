@@ -30,6 +30,8 @@
   artırmak yayıncı engellemesini ve süreyi büyütür).
 */
 
+import { lisansiCoz, type LisansSinifi } from "./lisans";
+
 export type AdaySaglayici = "openalex" | "crossref";
 export type KonumTuru = "best_oa" | "arsiv" | "konum" | "crossref_link" | "oa_url";
 export type YayinSurumu = "publishedVersion" | "acceptedVersion" | "submittedVersion";
@@ -168,6 +170,51 @@ export function crossrefPdfAdaylari(kayit: unknown, simdi: Date = new Date()): P
   return tekillestir(adaylar);
 }
 
+/*
+  CROSSREF LİSANS KAYITLARI (Faz 1C). Bağlantıdan bağımsız: kaydın lisans
+  dizisi, tdm ve ileri tarihli (ambargolu) olanlar hariç. Lisans sürümünü
+  tamamlamak için kullanılır (lisansSurumunuTamamla).
+*/
+export type CrossrefLisansKaydi = { url: string; surum: string };
+
+export function crossrefLisanslari(kayit: unknown, simdi: Date = new Date()): CrossrefLisansKaydi[] {
+  const m = (kayit ?? {}) as Record<string, unknown>;
+  const lisanslar = (Array.isArray(m.license) ? m.license : []) as CrossrefLisansi[];
+  return lisanslar.flatMap((l) => {
+    const url = adres(l.URL);
+    const surum = metin(l["content-version"]) ?? "unspecified";
+    if (!url || surum === "tdm") return [];
+    const bas = Date.parse(String(l.start?.["date-time"] ?? ""));
+    if (Number.isFinite(bas) && bas > simdi.getTime()) return [];
+    return [{ url, surum }];
+  });
+}
+
+const SURUMLU_SINIFLAR = new Set<LisansSinifi>(["cc_by", "cc_by_sa", "cc_by_nd"]);
+const SURUM_KODU: Record<YayinSurumu, string> = { publishedVersion: "vor", acceptedVersion: "am", submittedVersion: "submitted" };
+
+/*
+  LİSANS SÜRÜMÜNÜ TAMAMLAMA (Faz 1C, §14). OpenAlex lisansı çoğu zaman
+  sürümsüz verir ("cc-by"); sürümsüz CC lisansının kanonik adresi
+  kurulamaz ve PDF doğrulanmış dağıtım sonucu olamaz (lisans.ts →
+  bildirimTamMi). Sürüm UYDURULMAZ ("4.0 say" yok). Yalnızca aynı DOI'nin
+  Crossref kaydı, bu konumun yayın sürümüne (vor/am) uygulanan TEK bir CC
+  lisans adresi veriyorsa ve o adres AYNI lisans sınıfındaysa sürüm oradan
+  alınır. Çelişki, farklı sınıf, bilinmeyen PDF sürümü → aday olduğu gibi
+  kalır (motor reddeder). Çağıran DOI eşleşmesini garanti eder.
+*/
+export function lisansSurumunuTamamla(aday: PdfAdayi, lisanslar: CrossrefLisansKaydi[]): PdfAdayi {
+  if (aday.saglayici !== "openalex" || !aday.surum || !lisanslar.length) return aday;
+  const mevcut = lisansiCoz(aday.lisans);
+  if (!SURUMLU_SINIFLAR.has(mevcut.sinif) || mevcut.surum) return aday;
+  const kod = SURUM_KODU[aday.surum];
+  const uygulanan = [...new Set(lisanslar.filter((l) => l.surum === "unspecified" || l.surum === kod).map((l) => l.url))];
+  if (uygulanan.length !== 1) return aday;
+  const cr = lisansiCoz(uygulanan[0]);
+  if (cr.sinif !== mevcut.sinif || !cr.surum) return aday;
+  return { ...aday, lisans: uygulanan[0], lisansNotu: `surum_crossref: ${aday.lisans} -> ${uygulanan[0]}` };
+}
+
 /** İki sağlayıcının adaylarını öncelik sırasıyla birleştirir (Crossref bağlantıları OpenAlex konumlarından sonra). */
 export function adaylariBirlestir(openAlex: PdfAdayi[], crossref: PdfAdayi[]): PdfAdayi[] {
   const oaUrl = openAlex.filter((a) => a.konumTuru === "oa_url");
@@ -177,12 +224,27 @@ export function adaylariBirlestir(openAlex: PdfAdayi[], crossref: PdfAdayi[]): P
   return tekillestir(sira.length ? sira : oaUrl);
 }
 
-/** Aynı adresi iki kez denemez (http/https ve sondaki eğik çizgi farkı aynı adres sayılır). */
+/*
+  Aynı adresi iki kez denemez (http/https ve sondaki eğik çizgi farkı aynı
+  adres sayılır). YALNIZCA ana makine küçük harfe indirilir: yol ve sorgu
+  büyük/küçük harfe duyarlıdır (Faz 1C §7). Eskiden adresin tamamı
+  küçültülüyordu; arşivlerde ".../Paper.pdf" ile ".../paper.pdf" ya da
+  "?id=AbC" ile "?id=abc" FARKLI dosyalar olabilir ve ikincisi hiç
+  denenmiyordu.
+*/
+export function adresAnahtari(url: string): string {
+  const yolsuz = url.replace(/^https?:\/\//i, "");
+  const kesme = yolsuz.search(/[/?#]/);
+  const ana = kesme < 0 ? yolsuz : yolsuz.slice(0, kesme);
+  const kalan = kesme < 0 ? "" : yolsuz.slice(kesme);
+  return `${ana.toLowerCase()}${kalan}`.replace(/\/+$/, "");
+}
+
 function tekillestir(adaylar: PdfAdayi[]): PdfAdayi[] {
   const gorulen = new Set<string>();
   const sonuc: PdfAdayi[] = [];
   for (const a of adaylar) {
-    const anahtar = a.url.replace(/^https?:\/\//i, "").replace(/\/+$/, "").toLowerCase();
+    const anahtar = adresAnahtari(a.url);
     if (gorulen.has(anahtar)) continue;
     gorulen.add(anahtar);
     sonuc.push(a);

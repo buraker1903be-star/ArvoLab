@@ -190,6 +190,23 @@ function bildirimKur(sinif: LisansSinifi, surum: string | null, yuk: Yukumluluk[
   };
 }
 
+/*
+  BİLDİRİM TAM MI (Faz 1C, C32). Lisans "uygun" olsa da yükümlülüğü
+  yerine getirecek bilgi yoksa PDF doğrulanmış DAĞITIM sonucu olamaz.
+  En sık durum: OpenAlex "cc-by" der ama sürümü söylemez. Sürümü 4.0
+  sanmak (ürün sahibi kuralı: hayali sürüm yok) okura yanlış lisans
+  metnini göstermek olurdu; sürümsüz bir CC adresi de belirli bir lisans
+  metnine bağlanmaz. Bu yüzden lisans bildirimi gerektiren sınıfta lisans
+  adı VE sürümlü kanonik adres zorunlu. CC0 ve kamu malında bildirim
+  yükümlülüğü yok.
+*/
+export function bildirimTamMi(hak: KullanimHakki): boolean {
+  if (hak.karar !== "uygun" || !hak.bildirim) return false;
+  if (!hak.bildirim.lisansAdi.trim()) return false;
+  if (hak.bildirim.lisansBildirimi && !hak.bildirim.kanonikAdres) return false;
+  return true;
+}
+
 /** PDF sürümünün (OpenAlex adı) Crossref sürüm kodu. */
 export function surumKodu(surum: string | null | undefined): "vor" | "am" | "submitted" | null {
   return surum === "publishedVersion" || surum === "vor" ? "vor" : surum === "acceptedVersion" || surum === "am" ? "am" : surum === "submittedVersion" || surum === "submitted" ? "submitted" : null;

@@ -239,7 +239,7 @@ test("B32 — hüküm yükü: doğrulandı yalnızca dosyayla; SHA, kimlik, lisa
   assert.equal(h.dogrulama_sinifi, "dogrulandi");
   assert.equal(h.pdf_sha256, r.dosya!.sha256);
   assert.equal(h.yayin_kimligi, "doi:10.1234/scr.2021.5");
-  assert.deepEqual([h.lisans, h.lisans_karari, h.yayin_surumu, h.motor_surumu, h.dogrulandi_at], ["cc-by", "uygun", "publishedVersion", "1b.1", "2026-12-15T10:00:00.000Z"]);
+  assert.deepEqual([h.lisans, h.lisans_karari, h.yayin_surumu, h.motor_surumu, h.dogrulandi_at], ["cc-by", "uygun", "publishedVersion", "1c", "2026-12-15T10:00:00.000Z"]);
   const bildirim = (h.dogrulama_kanit as { dosya: { hak: { bildirim: { atif: boolean; lisansAdi: string } } } }).dosya.hak.bildirim;
   assert.equal(bildirim.atif, true);
   // Kanıt sınırlı: 64 KB kısıtının çok altında.

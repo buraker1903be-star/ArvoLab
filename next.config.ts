@@ -128,6 +128,10 @@ const nextConfig: NextConfig = {
             "@/lib/supabase/server": "./scripts/onizleme/server.ts",
             "@/lib/supabase/client": "./scripts/onizleme/client.ts",
             "@/lib/supabase/admin": "./scripts/onizleme/admin.ts",
+            /* Geçici PDF kaydı bellekte (Verified Sources, Faz 1C): önizlemede yönetim istemcisi yok. */
+            "@/lib/gecici-pdf/depo": "./scripts/onizleme/gecici-depo.ts",
+            /* Yalnızca ARVOLAB_ONIZLEME_ORNEK_HAVUZ=1 ile örnek havuz (OpenAlex kotası dolu ağda ekran görüntüsü); yoksa gerçek modül. */
+            "@/lib/dogrulanmis-arama/saglayici": "./scripts/onizleme/dogrulanmis-saglayici.ts",
           },
         },
       }
@@ -186,6 +190,13 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/api/cron/guideline-refresh": [PDF_WORKER, ...OCR_ISCISI],
     "/dashboard/documents": [PDF_WORKER],
+    /*
+      Doğrulanmış arama (Faz 1C) PDF'leri bir UÇ NOKTADA ayrıştırıyor; uç
+      noktanın izi sayfanınkinden ayrı. İlk derlemede listede yoktu ve
+      izde ne pdf.mjs ne worker vardı: üretimde her doğrulama ayrıştırıcıyı
+      yükleyemeyip düşecek, hiçbir sonuç gösterilmeyecekti.
+    */
+    "/api/dogrulanmis-arama": [PDF_WORKER, PDF_ANA],
     /*
       Kaynak PDF'inde başlık eşleşmesi (app/actions/kaynak-pdf.ts) de PDF
       okuyor; listede yoktu. ÜAK tablosu okuma da buradaydı, doçentlik

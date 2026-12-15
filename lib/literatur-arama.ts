@@ -16,7 +16,7 @@
 
 import { formatAuthors } from "./doi";
 import { htmlVarliklariniCoz } from "./html-varlik";
-import { adaylariBirlestir, crossrefPdfAdaylari, openAlexPdfAdaylari, type PdfAdayi, type YayinSurumu } from "./pdf-dogrulama/adaylar";
+import { adaylariBirlestir, crossrefLisanslari, crossrefPdfAdaylari, openAlexPdfAdaylari, soyadi, type CrossrefLisansKaydi, type PdfAdayi, type YayinSurumu } from "./pdf-dogrulama/adaylar";
 import { crossrefKullaniciAjani, openAlexAdresiniTanimla } from "./pdf-dogrulama/saglayici";
 
 export type AramaSaglayici = "openalex" | "crossref";
@@ -59,6 +59,17 @@ export interface AramaKaydi {
   */
   /** OpenAlex yayın kimliği ("https://openalex.org/W…"). */
   openAlexId?: string | null;
+  /**
+   * Doğrulama motorunun PDF'te arayacağı yazar soyadları (Faz 1C). Crossref
+   * given/family verdiyse family; OpenAlex'te ad tahmini (adaylar.ts →
+   * soyadi). Birleştirmede yapılandırılmış olan (Crossref) yeğlenir.
+   */
+  soyadlar?: string[];
+  soyadKaynagi?: AramaSaglayici;
+  /** Crossref kaydının lisansları (tdm/ambargo hariç); OpenAlex konumunun lisans sürümünü tamamlamak için (Faz 1C). */
+  crossrefLisanslari?: CrossrefLisansKaydi[];
+  /** crossrefLisanslari DOI ile AYRICA sorulduysa o DOI (doğrulanmış arama, havuz.ts). */
+  crossrefLisansDoi?: string;
   /** Yayıncı ya da arşiv açılış sayfası (PDF değil). */
   acilisSayfasi?: string | null;
   /** Sıralı doğrudan PDF adayları (en çok 5), sağlayıcısı, lisansı ve sürümüyle. */
@@ -207,6 +218,8 @@ export function openAlexKayitlari(govde: unknown): AramaKaydi[] {
             ? konum.pdf_url
             : null,
         saglayici: "openalex" as const,
+        soyadlar: yazarlar.map(soyadi).filter(Boolean),
+        soyadKaynagi: "openalex" as const,
         ...openAlexZenginlestirme(kayit),
       },
     ];
@@ -306,6 +319,9 @@ export function crossrefKayitlari(govde: unknown): AramaKaydi[] {
         acikErisim: false,
         acikErisimUrl: null,
         saglayici: "crossref" as const,
+        soyadlar: kisiler.map((k) => k.family ?? k.name ?? (k.given ? soyadi(k.given) : "")).filter(Boolean),
+        soyadKaynagi: "crossref" as const,
+        crossrefLisanslari: crossrefLisanslari(kayit),
         // Crossref'in "URL"i DOI çözücüsüdür; açılış sayfası OpenAlex kopyasından gelir.
         acilisSayfasi: null,
         pdfAdaylari: crossrefPdfAdaylari(kayit),
@@ -367,6 +383,13 @@ export function kayitlariBirlestir(listeler: AramaKaydi[][], sinir = EN_FAZLA_SO
       listede AYNI KAYNAK İKİ KEZ, ve "Listenizde" işareti yalnızca
       birine düştüğü için kullanıcı ikisini de ekleyebiliyordu.
     */
+    /*
+      Farklı DOI'li aynı başlık (bildiri ve dergi sürümü) burada BİLEREK
+      birleşir: künye kontrolü bunu "başka bir sürümü" uyarısıyla gösteriyor
+      (lib/arama-kunye-kontrolu.ts). Doğrulanmış arama böyle bir kaydın
+      ÖTEKİ DOI'ye ait PDF adaylarını kullanmaz (lib/dogrulanmis-arama/havuz.ts
+      → kayitAdaylari).
+    */
     const onceki =
       (kayit.doi ? doiIle.get(kayit.doi) : undefined)
       ?? (baslikAnahtari ? baslikIle.get(baslikAnahtari) : undefined);
@@ -385,11 +408,19 @@ export function kayitlariBirlestir(listeler: AramaKaydi[][], sinir = EN_FAZLA_SO
       const tumAday = [...(onceki.pdfAdaylari ?? []), ...(kayit.pdfAdaylari ?? [])];
       onceki.pdfAdaylari = adaylariBirlestir(tumAday.filter((a) => a.saglayici === "openalex"), tumAday.filter((a) => a.saglayici === "crossref"));
       onceki.openAlexId = onceki.openAlexId ?? kayit.openAlexId ?? null;
+      onceki.crossrefLisanslari = onceki.crossrefLisanslari ?? kayit.crossrefLisanslari;
       onceki.acilisSayfasi = onceki.acilisSayfasi ?? kayit.acilisSayfasi ?? null;
       onceki.lisans = onceki.lisans ?? kayit.lisans ?? null;
       onceki.surum = onceki.surum ?? kayit.surum ?? null;
       // Yapılandırılmış ad yalnızca Crossref'te var; OpenAlex kopyası önce geldiyse oradan alınır.
       onceki.kunyeYazarlari = onceki.kunyeYazarlari ?? kayit.kunyeYazarlari;
+      if (kayit.soyadKaynagi === "crossref" && kayit.soyadlar?.length) {
+        onceki.soyadlar = kayit.soyadlar;
+        onceki.soyadKaynagi = "crossref";
+      } else if (!onceki.soyadlar?.length) {
+        onceki.soyadlar = kayit.soyadlar;
+        onceki.soyadKaynagi = kayit.soyadKaynagi;
+      }
       /*
         YIL UZLAŞTIRILIYOR. Eskiden birleştirmede yıla hiç dokunulmuyordu
         ve hangi kopya önce geldiyse onun yılı kalıyordu. Crossref'in
