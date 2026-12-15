@@ -94,7 +94,7 @@ export const ORNEK: Record<string, Record<string, unknown>[]> = {
     },
   ],
   kaynak_pdfleri: [
-    { id: "p1", project_id: PROJE, kunye_anahtari: kunyeAnahtari(ORNEK_KUNYELER[1]), kunye: ORNEK_KUNYELER[1], doi: "10.0000/ornek.2", durum: "indirildi", depo_yolu: "ornek.pdf", kaynak_adres: null, baslik_eslesti: true, bakildi: gunOnce(1) },
+    { id: "00000000-0000-4000-8000-0000000000f1", project_id: PROJE, kunye_anahtari: kunyeAnahtari(ORNEK_KUNYELER[1]), kunye: ORNEK_KUNYELER[1], doi: "10.0000/ornek.2", durum: "indirildi", depo_yolu: "ornek.pdf", kaynak_adres: null, baslik_eslesti: true, bakildi: gunOnce(1) },
   ],
   manuscript_comments: [],
   manuscript_share_links: [],

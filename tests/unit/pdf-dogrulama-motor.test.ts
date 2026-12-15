@@ -5,6 +5,7 @@ import type { BeklenenYayin, PdfAdayi } from "@/lib/pdf-dogrulama/adaylar";
 import { SureButcesi } from "@/lib/pdf-dogrulama/butce";
 import { mevcutDurumaEsle } from "@/lib/pdf-dogrulama/esleme";
 import { hukumKur, yayinKimligi } from "@/lib/pdf-dogrulama/hukum";
+import { paketDosyalari } from "@/lib/kaynak-pdf";
 import { indirmeHatasiSinifi, pdfDogrula, type DogrulamaGirdisi, type IndirFn } from "@/lib/pdf-dogrulama/motor";
 import { AlanSinirlayici, type PaylasimliSayac } from "@/lib/pdf-dogrulama/sinir";
 import { makalePdf } from "./yardimci/pdf-uret";
@@ -249,4 +250,16 @@ test("B32 — hüküm yükü: doğrulandı yalnızca dosyayla; SHA, kimlik, lisa
   assert.equal(yayinKimligi({ ...BEKLENEN, doi: null, openAlexId: "X1; drop" }), null);
   // Dosyasız "dogrulandi" sonucu (olmaması gereken durum) doğrulandı hükmü üretmez.
   assert.notEqual(hukumKur(BEKLENEN, { ...r, dosya: null })!.dogrulama_sinifi, "dogrulandi");
+});
+
+test("B30/D1 — lisans reddi satırı teslim paketine (ZIP) girmez; eski dosyalı satır olduğu gibi girer", async () => {
+  const r = await pdfDogrula(girdi([aday("https://lisans.example/a.pdf", "cc-by-nc")], async (u) => tamam(DOGRU, u)));
+  const e = mevcutDurumaEsle(r);
+  assert.ok(e.yaz);
+  if (!e.yaz) return;
+  // Eylemin yazdığı satır: dosya yok (yol null) çünkü motor baytı vermedi.
+  const lisansSatiri = { id: "y", kunye_anahtari: "yeni", kunye: "Yilmaz (2021) Yeni", doi: null, durum: e.durum, depo_yolu: null, kaynak_adres: e.kaynakAdres, baslik_eslesti: e.baslikEslesti, bakildi: "2026-12-15" };
+  const eskiSatir = { id: "e", kunye_anahtari: "eski", kunye: "Demir (2019) Eski", doi: null, durum: "indirildi" as const, depo_yolu: "t/kaynak-pdf/eski.pdf", kaynak_adres: null, baslik_eslesti: true, bakildi: "2026-11-01" };
+  const paket = paketDosyalari([lisansSatiri, eskiSatir]);
+  assert.deepEqual(paket.map((p) => [p.satir.id, p.ad !== null]), [["e", true], ["y", false]]);
 });

@@ -268,8 +268,13 @@ const ATIF_KALIBI = /^\s*(?:et al\b|,\s*\(?\d{4}\b|\(\d{4}\b|,\s*\p{L}{1,2}\s*,?
 function yazarPenceredeMi(soyad: string, metin: string): boolean {
   const parcalar = duzMetin(soyad).split(" ").filter((p) => p.length >= 2);
   if (!parcalar.length) return false;
-  const aranan = parcalar.join(" ");
-  const kalip = new RegExp(`(?:^|[^\\p{L}\\p{N}])${aranan.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "[\\s-]*")}(?=[^\\p{L}\\p{N}]|$)`, "gu");
+  /* PDF metni bazen soyadını harf arasında böler ("D aryono"; 15.12.2026
+     ölçümü). 5+ harfli parçada harfler arasında tek boşluğa izin verilir;
+     baş bölge denetimi (soyadiGeciyor) bunu zaten bitişik karşılaştırmayla
+     tolere ediyordu. Atıf kalıbı denetimi aynen uygulanır. */
+  const kacis = (c: string) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parcaKalibi = (p: string) => (p.length >= 5 ? [...p].map(kacis).join(" ?") : kacis(p));
+  const kalip = new RegExp(`(?:^|[^\\p{L}\\p{N}])${parcalar.map(parcaKalibi).join("[\\s-]*")}(?=[^\\p{L}\\p{N}]|$)`, "gu");
   for (const m of metin.matchAll(kalip)) {
     const sonra = metin.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 40);
     if (!ATIF_KALIBI.test(sonra)) return true;

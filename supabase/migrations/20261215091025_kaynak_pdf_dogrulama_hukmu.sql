@@ -30,8 +30,9 @@
     5. Eski satırlar (B40): yeni sütunlar NULL başlar; hiçbir eski PDF
        "doğrulandı" sayılmaz. Toplu güncelleme YOK.
 
-  İDEMPOTENT: add column if not exists, create or replace, drop … if
-  exists; yetkiler her çalıştırmada aynı sonuca götürür.
+  İDEMPOTENT: add column if not exists, create or replace (fonksiyon ve
+  tetikleyici), drop constraint if exists; yetkiler her çalıştırmada aynı
+  sonuca götürür.
 
   GERİ ALMA: ~/kanit/arvolab-verified-sources/faz-1b-1/MIGRATION-B32.md
   (tetikleyiciler ve fonksiyonlar düşürülür, tablo düzeyi yetki geri
@@ -116,8 +117,7 @@ $$;
 
 revoke all on function public.kaynak_pdf_hukmu_dusur() from public, anon, authenticated;
 
-drop trigger if exists kaynak_pdf_hukmu_dusur_trigger on public.kaynak_pdfleri;
-create trigger kaynak_pdf_hukmu_dusur_trigger
+create or replace trigger kaynak_pdf_hukmu_dusur_trigger
   before update on public.kaynak_pdfleri
   for each row execute function public.kaynak_pdf_hukmu_dusur();
 
@@ -148,13 +148,16 @@ $$;
 
 revoke all on function public.kaynak_pdf_nesne_degisti() from public, anon, authenticated;
 
-drop trigger if exists kaynak_pdf_nesne_silindi_trigger on storage.objects;
-create trigger kaynak_pdf_nesne_silindi_trigger
+/* DROP TRIGGER değil CREATE OR REPLACE: hosted Supabase'te storage.objects'in
+   sahibi supabase_storage_admin; postgres'in TRIGGER yetkisi var (oluşturur,
+   değiştirir) ama sahip olmadığı için DROP edemez (arvolab-test'te salt
+   okunur katalog sorgusuyla doğrulandı, 15.12.2026). Yeniden çalıştırma da
+   böylece hata vermez. */
+create or replace trigger kaynak_pdf_nesne_silindi_trigger
   after delete on storage.objects
   for each row execute function public.kaynak_pdf_nesne_degisti();
 
-drop trigger if exists kaynak_pdf_nesne_yuklendi_trigger on storage.objects;
-create trigger kaynak_pdf_nesne_yuklendi_trigger
+create or replace trigger kaynak_pdf_nesne_yuklendi_trigger
   after insert or update on storage.objects
   for each row execute function public.kaynak_pdf_nesne_degisti();
 

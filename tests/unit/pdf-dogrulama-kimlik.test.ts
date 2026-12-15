@@ -261,3 +261,12 @@ test("§4 — eksik, bozuk ya da yanıltıcı meta veri", () => {
   // Eksik: meta veri yok; sayfa kanıtı yeterli.
   assert.equal(karar(BEKLENEN, pdfMetni(DOGRU_SAYFA)).sinif, "dogrulandi");
 });
+
+test("§4 — PDF metninde harf arasında bölünmüş soyadı ('D aryono') yazar sayılır; atıf içindeyse sayılmaz", () => {
+  // 15.12.2026 ölçümü: doğru makale yazar penceresinde bulunamadığı için doğrulanamadı kalıyordu.
+  const b: BeklenenYayin = { ...BEKLENEN, yazarSoyadlari: ["Amani", "Daryono"], doi: null };
+  const sayfa1 = `Journal of Test Studies 2021\n${BASLIK}\nRizki Awaludin Amani a,1 * , D aryono a,2${GOVDE}`;
+  assert.equal(karar(b, pdfMetni(sayfa1)).sinif, "dogrulandi");
+  const atif = `Journal of Test Studies 2021\n${BASLIK}\nHans Becker\nAbstract\nFollowing Amani and D aryono (2019) and Amani et al. (2020), we revisit resilience with new evidence from several sectors.${GOVDE}`;
+  assert.notEqual(karar(b, pdfMetni(atif)).sinif, "dogrulandi");
+});
