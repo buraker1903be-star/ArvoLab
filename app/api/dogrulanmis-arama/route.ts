@@ -145,6 +145,7 @@ export async function POST(istek: Request) {
       try {
         for await (const olay of akis) {
           son = olay;
+          if (olay.tur === "hata" && olay.kod === "depo") console.error("[dogrulanmis-arama] doğrulanan PDF'ler geçici depoya yazılamadı");
           denetleyici.enqueue(kodlayici.encode(`${JSON.stringify(olay)}\n`));
         }
       } catch (h) {

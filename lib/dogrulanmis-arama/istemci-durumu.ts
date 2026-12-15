@@ -16,7 +16,7 @@ import type { Metin } from "../dil";
 import type { AramaOlayi, BitisNedeni, DogrulanmisSonuc } from "./akis";
 
 export type AramaEvresi = "bos" | "araniyor" | "bitti" | "iptal" | "hata";
-export type HataKodu = "saglayici" | "oturum" | "abonelik" | "kota" | "yapilandirma" | "ag" | "gecersiz";
+export type HataKodu = "saglayici" | "depo" | "oturum" | "abonelik" | "kota" | "yapilandirma" | "ag" | "gecersiz";
 
 export type AramaDurumu = {
   nesil: number;
@@ -73,6 +73,8 @@ export const METIN = {
   servisHatasi: { tr: "Akademik veri sağlayıcılarına şu anda erişilemiyor. Lütfen tekrar deneyin.", en: "The academic data providers can't be reached right now. Please try again." },
   butce: { tr: "Bu aramada doğrulanabilen kaynaklar gösteriliyor.", en: "Showing the sources that could be verified in this search." },
   iptal: { tr: "Arama iptal edildi.", en: "The search was cancelled." },
+  // Bizim tarafımızdaki arıza (geçici PDF kaydedilemedi): sağlayıcı hatasıyla ve "sonuç yok"la karışmaz.
+  depoHatasi: { tr: "Doğrulanan PDF'ler şu anda kaydedilemiyor. Lütfen tekrar deneyin.", en: "Verified PDFs can't be saved right now. Please try again." },
 } as const;
 
 export type DurumSatiri = { metin: Metin; ton: "neutral" | "danger" | "info"; surdu: boolean };
@@ -87,6 +89,7 @@ export function durumSatiri(d: AramaDurumu): DurumSatiri | null {
       return { metin: n ? METIN.kademeli(n) : METIN.araniyor, ton: "neutral", surdu: true };
     case "hata":
       if (d.hataMetni) return { metin: d.hataMetni, ton: "danger", surdu: false };
+      if (d.hata === "depo" || d.hata === "yapilandirma") return { metin: METIN.depoHatasi, ton: "danger", surdu: false };
       // Ağ kopması da servise ulaşamamaktır; "sonuç yok" denmez.
       return { metin: METIN.servisHatasi, ton: "danger", surdu: false };
     case "iptal":

@@ -63,7 +63,7 @@ export type AramaOlayi =
   | { tur: "durum"; incelenen: number; dogrulanan: number; havuz: number }
   | { tur: "sonuc"; sonuc: DogrulanmisSonuc }
   | { tur: "bitti"; neden: BitisNedeni; incelenen: number; dogrulanan: number; eksikDizin: AramaSaglayici[] }
-  | { tur: "hata"; kod: "saglayici" };
+  | { tur: "hata"; kod: "saglayici" | "depo" };
 
 export type AkisOlcumu = {
   sayfa: number;
@@ -205,7 +205,8 @@ export async function* dogrulanmisAra(filtre: AramaFiltresi, d: AkisBagimlilikla
         olcum.siniflar[s.sinif] = (olcum.siniflar[s.sinif] ?? 0) + 1;
         if (s.sinif === "dogrulandi" && s.dosya) {
           // Motor "uygun" dese de bildirim kurulamıyorsa dağıtım sonucu olamaz (C32; havuz zaten eler).
-          if (!bildirimTamMi(s.dosya.hak)) olcum.bildirimEksik++;
+          // Sürümü bilinmeyen dosya da hazır sayılmaz (gecici_pdfler_hazir_tam_check); depo hatası sayılmasın diye burada.
+          if (!bildirimTamMi(s.dosya.hak) || !s.dosya.aday.surum) olcum.bildirimEksik++;
           else if (!durmali()) {
             const sonuc = await d.kaydet(h, s).catch(() => null);
             if (!sonuc) olcum.depoHatasi++;
@@ -257,6 +258,12 @@ export async function* dogrulanmisAra(filtre: AramaFiltresi, d: AkisBagimlilikla
     */
     if (dogrulanan === 0 && eksik.size > 0 && d.butce.iptal !== "iptal") {
       yield { tur: "hata", kod: "saglayici" };
+      return;
+    }
+    /* Doğrulanan PDF geçici depoya yazılamadıysa (depo arızası, migration
+       uygulanmamış ortam) sıfır sonuç da "yok" hükmü değildir. */
+    if (dogrulanan === 0 && olcum.depoHatasi > 0 && d.butce.iptal !== "iptal") {
+      yield { tur: "hata", kod: "depo" };
       return;
     }
     const neden: BitisNedeni =

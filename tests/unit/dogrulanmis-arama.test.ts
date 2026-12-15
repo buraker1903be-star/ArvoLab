@@ -391,3 +391,13 @@ test("yalnızca OpenAlex'in söylediği kamu malı/CC0 kabul edilmez; aynı DOI'
   // CC BY OpenAlex adayı etkilenmez.
   assert.equal(surumTamamlanmisAdaylar(kayitlariBirlestir([[kayit({ doi: null, saglayici: "openalex", pdfAdaylari: [oa("https://r.example/x.pdf", CC_BY_4)] })]], 10)[0]).length, 1);
 });
+
+test("C09/C10: doğrulanan PDF depoya yazılamadıysa sıfır sonuç 'sonuç yok' değil, kendi hata metni", async () => {
+  const olaylar = await topla(dogrulanmisAra({ sorgu: "x", yilDan: null, yilaKadar: null }, bagimlilik([[kayit()]], async (h) => dogrulandi(h), { kaydet: async () => null })));
+  assert.deepEqual(olaylar.at(-1), { tur: "hata", kod: "depo" });
+  let d = aramaBasladi(1);
+  d = olayUygula(d, 1, olaylar.at(-1)!);
+  assert.deepEqual(durumSatiri(d)!.metin, METIN.depoHatasi);
+  assert.notDeepEqual(durumSatiri(d)!.metin, METIN.sonucYok);
+  assert.notDeepEqual(durumSatiri(d)!.metin, METIN.servisHatasi);
+});
